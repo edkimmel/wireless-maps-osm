@@ -1,6 +1,7 @@
 # Build outputs
 tiles/target/
 dist/
+build/
 work/
 *.egg-info/
 __pycache__/
