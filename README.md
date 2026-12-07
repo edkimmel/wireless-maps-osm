@@ -1,0 +1,93 @@
+# wireless-maps-osm
+
+Builds the OpenStreetMap layers of an offline city map package from one OSM extract:
+
+| Output | What it is | Built with |
+| --- | --- | --- |
+| `base.pmtiles` | Vector tiles for the base map (zoom 0–14) with **no POI layer** | [Planetiler](https://github.com/onthegomap/planetiler) (Java 25) |
+| `odbl.sqlite` | Street addresses (FTS5 + R-Tree) and neighborhood polygons (R-Tree) | [pyosmium](https://osmcode.org/pyosmium/) + SQLite |
+| `routing.tar` | Walking, cycling and driving graph | [Valhalla](https://github.com/valhalla/valhalla) via `pyvalhalla` |
+| `build-info.json` | Pipeline version, OSM extract date, bounding box, checksums | `wmo` |
+
+The repo's only input is OSM data, and every tool it uses is open source. The schema is
+described in [SCHEMA.md](SCHEMA.md).
+
+The outputs are ODbL-licensed and must be credited "© OpenStreetMap contributors". See
+[Using the outputs](#using-the-outputs) and [DATA_LICENSE.md](DATA_LICENSE.md).
+
+## Quick start (container)
+
+```sh
+mkdir -p work && cd work
+curl -LO https://download.geofabrik.de/europe/monaco-latest.osm.pbf
+docker run --rm -v "$PWD:/data" ghcr.io/edkimmel/wireless-maps-osm:latest \
+  build --pbf monaco-latest.osm.pbf --bbox 7.40,43.71,7.44,43.76 --out dist
+```
+
+Images are published for each `v*` tag. Pin a tag (for example `:v0.1.0`) in anything that
+ships.
+
+## Quick start (local)
+
+Requires Java 25+, Maven, and Python 3.11+.
+
+```sh
+mvn -B -f tiles/pom.xml package          # → tiles/target/wireless-maps-osm-tiles.jar
+python -m venv .venv && . .venv/bin/activate
+pip install -e '.[test]'
+wmo build --pbf city.osm.pbf --bbox W,S,E,N --out dist
+```
+
+`wmo build` options:
+
+| Option | Meaning |
+| --- | --- |
+| `--pbf` | OSM extract, e.g. from [Geofabrik](https://download.geofabrik.de/) or a city clip made with `osmium extract` |
+| `--bbox` | `west,south,east,north`. Tiles are clipped to it; addresses and neighborhoods are filtered to it. |
+| `--water-polygons` | [`water-polygons-split-3857.zip`](https://osmdata.openstreetmap.de/data/water-polygons.html), needed for sea in coastal cities |
+| `--extract-date` | `YYYY-MM-DD`, required only when the extract has no replication timestamp |
+| `--admin-levels` | `admin_level` values treated as neighborhoods (default `9,10`) |
+| `--max-heap` | JVM heap for Planetiler, e.g. `4g` |
+| `--no-tiles`, `--no-routing` | Skip a stage |
+
+Environment: `WMO_TILES_JAR` (jar path), `WMO_JAVA` or `JAVA_HOME` (Java 25+).
+
+## Using the outputs
+
+1. **Attribution.** Show "© OpenStreetMap contributors" wherever the data appears, such as
+   on the map's attribution control. The tile metadata includes it.
+2. **Share-alike offer.** Ship `pipeline.repo`, `pipeline.tag` and `osm.extract_date` from
+   `build-info.json` with your product (for example on a "Data sources" screen) and keep
+   that tag public. That tells anyone how to rebuild the same ODbL data.
+3. **Keep your data separate.** Copy the `odbl_*` tables as they are. Don't merge your own
+   POIs or other data into them, and don't use them to edit your data. Combine the two only
+   at query or render time. See [DATA_LICENSE.md](DATA_LICENSE.md).
+
+## Development
+
+```sh
+mvn -B -f tiles/pom.xml package
+WMO_REQUIRE_TILES=1 pytest
+```
+
+Tests run the whole pipeline on a **synthetic** extract (`wmo fixture`). It is generated
+data, not OSM data, so it needs no network access and no ODbL notice. The tests check:
+
+- address prefix search
+- neighborhood reverse geocoding
+- walking, cycling and driving routes through Valhalla
+- the tile layer list, including that there is no POI layer
+- `build-info.json` checksums
+
+CI runs the same tests, then builds the container image and smoke-tests it.
+
+## Releasing
+
+1. Bump the version in `pyproject.toml` **and** `tiles/pom.xml`. A test fails if they differ.
+2. Tag `vX.Y.Z` and push the tag. CI checks that the tag matches the version, then publishes
+   `ghcr.io/edkimmel/wireless-maps-osm:vX.Y.Z` and `:latest`.
+
+## Licence
+
+- Code: [MIT](LICENSE).
+- Data produced from OpenStreetMap: [ODbL 1.0](DATA_LICENSE.md).

@@ -1,0 +1,79 @@
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: tiles/pom.xml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build tiles jar
+        run: mvn -B -q -f tiles/pom.xml package
+      - name: Install
+        run: pip install -e '.[test]'
+      - name: Test (synthetic extract, tiles required)
+        run: pytest -q
+        env:
+          WMO_REQUIRE_TILES: "1"
+      - name: Smoke test on real OSM data (Monaco)
+        run: |
+          mkdir -p work
+          curl -fsSL --retry 3 --retry-all-errors -o work/monaco.osm.pbf \
+            https://download.geofabrik.de/europe/monaco-latest.osm.pbf
+          wmo build --pbf work/monaco.osm.pbf --bbox 7.40,43.71,7.44,43.76 --out work/monaco
+          python - <<'PY'
+          import json, sqlite3
+          info = json.load(open("work/monaco/build-info.json"))
+          print(json.dumps(info, indent=2, ensure_ascii=False))
+          assert info["counts"]["addresses"] > 100, info["counts"]
+          assert info["outputs"]["base.pmtiles"]["bytes"] > 100_000
+          db = sqlite3.connect("work/monaco/odbl.sqlite")
+          print(db.execute("SELECT name, kind, admin_level FROM odbl_neighborhoods ORDER BY name").fetchall())
+          PY
+
+  image:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build --build-arg WMO_GIT_COMMIT=${{ github.sha }} -t wmo:ci .
+      - name: Smoke test image on the synthetic extract
+        run: |
+          mkdir -p work
+          docker run --rm -v "$PWD/work:/data" wmo:ci fixture /data/fixture.osm.pbf
+          docker run --rm -v "$PWD/work:/data" wmo:ci build \
+            --pbf /data/fixture.osm.pbf --bbox 9.998,49.998,10.011,50.008 --out /data/dist
+          for f in base.pmtiles odbl.sqlite routing.tar build-info.json; do test -s "work/dist/$f"; done
+          cat work/dist/build-info.json
+      - name: Check tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: test "v$(docker run --rm wmo:ci version)" = "$GITHUB_REF_NAME"
+      - name: Push to GHCR
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image="ghcr.io/${{ github.repository }}"
+          docker tag wmo:ci "$image:$GITHUB_REF_NAME"
+          docker tag wmo:ci "$image:latest"
+          docker push "$image:$GITHUB_REF_NAME"
+          docker push "$image:latest"

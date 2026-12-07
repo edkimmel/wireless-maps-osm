@@ -1,0 +1,206 @@
+"""End-to-end tests on the synthetic fixture (no network, no OSM data).
+
+The tile tests need Java 25+ and the tiles jar (mvn -f tiles/pom.xml package). They are
+skipped when either is missing, unless WMO_REQUIRE_TILES=1, which CI sets.
+"""
+
+from __future__ import annotations
+
+import gzip
+import json
+import os
+import sqlite3
+import struct
+import zlib
+from pathlib import Path
+
+import pytest
+import valhalla
+
+from wireless_maps_osm.buildinfo import sha256
+from wireless_maps_osm.cli import main
+from wireless_maps_osm.fixture import BBOX, ORIGIN_LAT, ORIGIN_LNG, STEP_LAT, STEP_LNG, write_fixture
+from wireless_maps_osm.tiles import find_jar, find_java
+
+
+def _tiles_available() -> bool:
+    try:
+        find_jar()
+        find_java()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+TILES = _tiles_available()
+REQUIRE_TILES = os.environ.get("WMO_REQUIRE_TILES") == "1"
+
+
+@pytest.fixture(scope="module")
+def dist(tmp_path_factory) -> Path:
+    if REQUIRE_TILES and not TILES:
+        pytest.fail("WMO_REQUIRE_TILES=1 but the tiles jar or Java was not found")
+    root = tmp_path_factory.mktemp("wmo")
+    pbf = write_fixture(root / "fixture.osm.pbf")
+    out = root / "dist"
+    args = ["build", "--pbf", str(pbf), "--bbox", str(BBOX), "--out", str(out)]
+    if not TILES:
+        args.append("--no-tiles")
+    assert main(args) == 0
+    return out
+
+
+# --- odbl.sqlite ------------------------------------------------------------------------
+
+def test_address_prefix_search(dist: Path) -> None:
+    db = sqlite3.connect(dist / "odbl.sqlite")
+    rows = db.execute(
+        "SELECT a.housenumber, a.street FROM odbl_addresses_fts f"
+        " JOIN odbl_addresses a ON a.id = f.rowid"
+        " WHERE odbl_addresses_fts MATCH ? ORDER BY bm25(odbl_addresses_fts), a.housenumber",
+        ('"firs"*',),
+    ).fetchall()
+    assert sorted(rows) == [("10", "First Street"), ("20", "First Street"),
+                            ("30", "First Street"), ("40", "First Street")]
+
+
+def test_building_address_uses_area_centroid(dist: Path) -> None:
+    db = sqlite3.connect(dist / "odbl.sqlite")
+    osm_type, lng, lat = db.execute(
+        "SELECT osm_type, lng, lat FROM odbl_addresses WHERE street = 'Main Avenue' AND housenumber = '100'"
+    ).fetchone()
+    assert osm_type == "w"
+    # The building sits inside the block north-east of grid point (1, 1).
+    assert ORIGIN_LNG + STEP_LNG < lng < ORIGIN_LNG + 2 * STEP_LNG
+    assert ORIGIN_LAT + STEP_LAT < lat < ORIGIN_LAT + 2 * STEP_LAT
+
+
+def test_address_rtree_matches_rows(dist: Path) -> None:
+    db = sqlite3.connect(dist / "odbl.sqlite")
+    (n,) = db.execute("SELECT count(*) FROM odbl_addresses").fetchone()
+    (m,) = db.execute("SELECT count(*) FROM odbl_addresses_rtree").fetchone()
+    assert n == m == 5
+
+
+def _point_in_multipolygon(lng: float, lat: float, multipolygon: list) -> bool:
+    def in_ring(ring: list) -> bool:
+        inside = False
+        for (x0, y0), (x1, y1) in zip(ring, ring[1:]):
+            if (y0 > lat) != (y1 > lat) and lng < (x1 - x0) * (lat - y0) / (y1 - y0) + x0:
+                inside = not inside
+        return inside
+
+    return any(in_ring(poly[0]) and not any(in_ring(h) for h in poly[1:]) for poly in multipolygon)
+
+
+def _neighborhood_at(db: sqlite3.Connection, lng: float, lat: float) -> str | None:
+    """Reference reverse geocode: R-Tree prefilter, then point-in-polygon."""
+    rows = db.execute(
+        "SELECT n.name, n.geometry FROM odbl_neighborhoods_rtree r"
+        " JOIN odbl_neighborhoods n ON n.id = r.id"
+        " WHERE r.min_lng <= ? AND r.max_lng >= ? AND r.min_lat <= ? AND r.max_lat >= ?",
+        (lng, lng, lat, lat),
+    ).fetchall()
+    for name, geometry in rows:
+        if _point_in_multipolygon(lng, lat, json.loads(geometry)["coordinates"]):
+            return name
+    return None
+
+
+def test_reverse_geocode_neighborhoods(dist: Path) -> None:
+    db = sqlite3.connect(dist / "odbl.sqlite")
+    north = (ORIGIN_LNG + 1.5 * STEP_LNG, ORIGIN_LAT + 2.5 * STEP_LAT)
+    south = (ORIGIN_LNG + 1.5 * STEP_LNG, ORIGIN_LAT + 0.5 * STEP_LAT)
+    outside = (ORIGIN_LNG - 0.001, ORIGIN_LAT - 0.001)
+    assert _neighborhood_at(db, *north) == "Northside"
+    assert _neighborhood_at(db, *south) == "Southside"
+    assert _neighborhood_at(db, *outside) is None
+    kinds = dict(db.execute("SELECT name, kind FROM odbl_neighborhoods").fetchall())
+    assert kinds == {"Northside": "neighbourhood", "Southside": "admin"}
+
+
+def test_meta_records_license_and_source(dist: Path) -> None:
+    db = sqlite3.connect(dist / "odbl.sqlite")
+    meta = dict(db.execute("SELECT key, value FROM odbl_meta").fetchall())
+    assert meta["license"] == "ODbL-1.0"
+    assert meta["attribution"] == "© OpenStreetMap contributors"
+    assert meta["pipeline_repo"] == "https://github.com/edkimmel/wireless-maps-osm"
+    assert meta["osm_replication_timestamp"] == "2026-01-01T00:00:00Z"
+
+
+# --- routing.tar ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("costing", ["pedestrian", "bicycle", "auto"])
+def test_route_across_grid(dist: Path, tmp_path: Path, costing: str) -> None:
+    config = valhalla.get_config(tile_extract=str(dist / "routing.tar"), tile_dir=str(tmp_path))
+    actor = valhalla.Actor(config)
+    result = actor.route({
+        "locations": [
+            {"lon": ORIGIN_LNG, "lat": ORIGIN_LAT},
+            {"lon": ORIGIN_LNG + 3 * STEP_LNG, "lat": ORIGIN_LAT + 3 * STEP_LAT},
+        ],
+        "costing": costing,
+        "units": "kilometers",
+    })
+    if isinstance(result, str):
+        result = json.loads(result)
+    summary = result["trip"]["summary"]
+    # Corner to corner on the grid is at least the straight-line distance (~0.38 km).
+    assert 0.35 < summary["length"] < 1.5
+    assert result["trip"]["legs"][0]["maneuvers"]
+
+
+# --- base.pmtiles -----------------------------------------------------------------------
+
+def _pmtiles_metadata(path: Path) -> tuple[dict, dict]:
+    data = path.read_bytes()
+    assert data[:7] == b"PMTiles" and data[7] == 3
+    meta_offset, meta_length = struct.unpack_from("<QQ", data, 24)
+    compression = data[97]
+    raw = data[meta_offset:meta_offset + meta_length]
+    if compression == 2:
+        raw = gzip.decompress(raw)
+    elif compression not in (0, 1):
+        raw = zlib.decompress(raw)
+    header = {"min_zoom": data[100], "max_zoom": data[101],
+              "tile_type": data[99], "addressed_tiles": struct.unpack_from("<Q", data, 72)[0]}
+    return header, json.loads(raw)
+
+
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_tiles_schema_has_no_poi_layer(dist: Path) -> None:
+    header, metadata = _pmtiles_metadata(dist / "base.pmtiles")
+    assert header["tile_type"] == 1  # MVT
+    assert header["addressed_tiles"] > 0
+    layers = {layer["id"] for layer in metadata["vector_layers"]}
+    assert {"transportation", "building", "landcover", "water", "place"} <= layers
+    assert layers <= {"water", "waterway", "landcover", "landuse", "building", "transportation", "place"}
+    assert "poi" not in layers
+    assert "OpenStreetMap contributors" in metadata["attribution"]
+
+
+# --- build-info.json --------------------------------------------------------------------
+
+def test_build_info_checksums_and_offer(dist: Path) -> None:
+    info = json.loads((dist / "build-info.json").read_text())
+    assert info["pipeline"]["repo"] == "https://github.com/edkimmel/wireless-maps-osm"
+    assert info["pipeline"]["tag"] == f"v{info['pipeline']['version']}"
+    assert info["osm"]["extract_date"] == "2026-01-01"
+    assert info["license"] == "ODbL-1.0"
+    expected = {"odbl.sqlite", "routing.tar"} | ({"base.pmtiles"} if TILES else set())
+    assert set(info["outputs"]) == expected
+    for name, entry in info["outputs"].items():
+        assert entry["sha256"] == sha256(dist / name)
+        assert entry["bytes"] == (dist / name).stat().st_size
+
+
+def test_python_and_java_versions_match() -> None:
+    import re
+    import tomllib
+
+    root = Path(__file__).resolve().parents[1]
+    py_version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    pom = (root / "tiles" / "pom.xml").read_text()
+    java_version = re.search(r"<artifactId>wireless-maps-osm-tiles</artifactId>\s*<version>([^<]+)</version>", pom)
+    assert java_version and java_version.group(1) == py_version
+

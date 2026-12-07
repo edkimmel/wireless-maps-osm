@@ -1,0 +1,17 @@
+# Build outputs
+tiles/target/
+dist/
+work/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+.venv/
+venv/
+
+# OSM inputs and generated data (ODbL; never commit real extracts)
+*.osm.pbf
+*.pmtiles
+*.mbtiles
+routing.tar
+odbl.sqlite
+water-polygons-*.zip

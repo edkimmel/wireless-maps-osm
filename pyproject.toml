@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wireless-maps-osm"
+version = "0.1.0"
+description = "Builds the OpenStreetMap layers of an offline city map package: vector tiles, a routing graph, and address and neighborhood tables."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+  "osmium>=4.0,<5",
+  "pyvalhalla>=3.9,<4",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+wmo = "wireless_maps_osm.cli:main"
+
+[project.urls]
+Repository = "https://github.com/edkimmel/wireless-maps-osm"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
