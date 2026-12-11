@@ -31,11 +31,25 @@ jobs:
         run: pytest -q
         env:
           WMO_REQUIRE_TILES: "1"
+      - name: Week number (extract cache key)
+        id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - name: Cache Monaco extract
+        uses: actions/cache@v4
+        with:
+          path: extracts/monaco.osm.pbf
+          key: osm-monaco-${{ steps.week.outputs.week }}
+          restore-keys: osm-monaco-
+      - name: Fetch Monaco extract
+        run: |
+          sudo apt-get install -y -qq osmium-tool >/dev/null
+          scripts/fetch-extract.sh extracts/monaco.osm.pbf 7.40,43.71,7.44,43.76 \
+            https://download.geofabrik.de/europe/monaco-latest.osm.pbf \
+            https://download.openstreetmap.fr/extracts/europe/monaco-latest.osm.pbf
       - name: Smoke test on real OSM data (Monaco)
         run: |
           mkdir -p work
-          curl -fsSL --retry 3 --retry-all-errors -o work/monaco.osm.pbf \
-            https://download.geofabrik.de/europe/monaco-latest.osm.pbf
+          cp extracts/monaco.osm.pbf work/monaco.osm.pbf
           wmo build --pbf work/monaco.osm.pbf --bbox 7.40,43.71,7.44,43.76 --out work/monaco
           python - <<'PY'
           import json, sqlite3
@@ -63,12 +77,26 @@ jobs:
           python-version: "3.12"
       - run: mvn -B -q -f tiles/pom.xml package
       - run: pip install -e .
+      - name: Week number (extract cache key)
+        id: week
+        run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - name: Cache DC extract
+        uses: actions/cache@v4
+        with:
+          path: extracts/dc.osm.pbf
+          key: osm-dc-${{ steps.week.outputs.week }}
+          restore-keys: osm-dc-
+      - name: Fetch DC extract
+        run: |
+          sudo apt-get install -y -qq osmium-tool >/dev/null
+          scripts/fetch-extract.sh extracts/dc.osm.pbf -77.12,38.79,-76.91,39.00 \
+            https://download.geofabrik.de/north-america/us/district-of-columbia-latest.osm.pbf \
+            https://download.openstreetmap.fr/extracts/north-america/us/district_of_columbia-latest.osm.pbf \
+            https://download.bbbike.org/osm/bbbike/WashingtonDC/WashingtonDC.osm.pbf
       - name: Build Washington, DC tiles
         run: |
           mkdir -p work
-          curl -fsSL --retry 3 --retry-all-errors -o work/dc.osm.pbf \
-            https://download.geofabrik.de/north-america/us/district-of-columbia-latest.osm.pbf
-          wmo build --pbf work/dc.osm.pbf --bbox -77.12,38.79,-76.91,39.00 --out work/dc --no-routing
+          wmo build --pbf extracts/dc.osm.pbf --bbox -77.12,38.79,-76.91,39.00 --out work/dc --no-routing
       - name: Tile size report
         run: |
           wmo stats work/dc/base.pmtiles --json work/dc/size-report.json | tee work/dc/size-report.txt
