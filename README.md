@@ -7,6 +7,7 @@ Builds the OpenStreetMap layers of an offline city map package from one OSM extr
 | `base.pmtiles` | Vector tiles for the base map (zoom 0–14) with **no POI layer** | [Planetiler](https://github.com/onthegomap/planetiler) (Java 25) |
 | `odbl.sqlite` | Street addresses (FTS5 + R-Tree) and neighborhood polygons (R-Tree) | [pyosmium](https://osmcode.org/pyosmium/) + SQLite |
 | `routing.tar` | Walking, cycling and driving graph | [Valhalla](https://github.com/valhalla/valhalla) via `pyvalhalla` |
+| `layers.json` | The layer config the tiles were built with | [`config/layers.json`](config/layers.json) or `--layer-config` |
 | `build-info.json` | Pipeline version, OSM extract date, bounding box, checksums | `wmo` |
 
 The repo's only input is OSM data, and every tool it uses is open source. The schema is
@@ -48,9 +49,32 @@ wmo build --pbf city.osm.pbf --bbox W,S,E,N --out dist
 | `--extract-date` | `YYYY-MM-DD`, required only when the extract has no replication timestamp |
 | `--admin-levels` | `admin_level` values treated as neighborhoods (default `9,10`) |
 | `--max-heap` | JVM heap for Planetiler, e.g. `4g` |
+| `--layer-config` | A layer config to use instead of the bundled [`config/layers.json`](config/layers.json) (see [Layer config](#layer-config)) |
 | `--no-tiles`, `--no-routing` | Skip a stage |
 
 Environment: `WMO_TILES_JAR` (jar path), `WMO_JAVA` or `JAVA_HOME` (Java 25+).
+
+## Layer config
+
+[`config/layers.json`](config/layers.json) holds the tile settings: which OSM tags make
+each layer's classes, each class's zooms, which attributes are emitted from which zoom,
+simplification, and the place label grid. It is validated by
+[`config/layers.schema.json`](config/layers.schema.json) (JSON Schema, for editors) and,
+more strictly, by the tiles jar, which also catches zooms above `maxzoom` and a tag listed in
+two classes. The jar bundles the file as its default. Logic that isn't a setting, such as
+how water classes are derived, shield ranking, and innermost-point labels, stays in
+[`BaseMapProfile.java`](tiles/src/main/java/io/github/edkimmel/wmo/BaseMapProfile.java).
+
+```sh
+wmo check-config my-layers.json                               # ok, or a list of problems (exit 2)
+wmo tiles --pbf city.osm.pbf --bbox W,S,E,N --out preview.pmtiles \
+  --layer-config my-layers.json [--minzoom 12 --maxzoom 14]   # tiles only, for quick previews
+wmo stats preview.pmtiles --compare dist/base.pmtiles         # what the change did
+```
+
+`wmo build` always writes the config it used to `dist/layers.json` and sets
+`build-info.json`'s `layer_config` to `default` or `custom`. That file is part of the
+method that makes the tiles: ship a custom one with your share-alike offer, or upstream it.
 
 ## Tile size report
 
@@ -58,7 +82,7 @@ Environment: `WMO_TILES_JAR` (jar path), `WMO_JAVA` or `JAVA_HOME` (Java 25+).
 wmo stats dist/base.pmtiles                         # per-zoom table: mean, p50/p90/p95/p99, max, top layers
 wmo stats dist/base.pmtiles --json report.json      # full report, including per-layer bytes and feature counts
 wmo stats dist/base.pmtiles --budget budget.json    # exit 1 if any limit is exceeded
-wmo stats dist/base.pmtiles --compare old.pmtiles   # before -> after per zoom, and per layer at z14
+wmo stats dist/base.pmtiles --compare old.pmtiles   # before -> after per zoom and layer, and which tiles changed
 ```
 
 Sizes are compressed (gzip) bytes per tile, the amount a client reads from disk. Layer
@@ -72,7 +96,9 @@ Washington, DC on every push (`size-report` job summary and artifact).
    on the map's attribution control. The tile metadata includes it.
 2. **Share-alike offer.** Ship `pipeline.repo`, `pipeline.tag` and `osm.extract_date` from
    `build-info.json` with your product (for example on a "Data sources" screen) and keep
-   that tag public. That tells anyone how to rebuild the same ODbL data.
+   that tag public. That tells anyone how to rebuild the same ODbL data. If
+   `layer_config` is `custom`, also make that `layers.json` available (or commit it to
+   this repo), since the tag alone no longer reproduces the tiles.
 3. **Keep your data separate.** Copy the `odbl_*` tables as they are. Don't merge your own
    POIs or other data into them, and don't use them to edit your data. Combine the two only
    at query or render time. See [DATA_LICENSE.md](DATA_LICENSE.md).

@@ -1,6 +1,8 @@
 """wmo: build the OSM (ODbL) layers of a city package.
 
-    wmo build --pbf city.osm.pbf --bbox W,S,E,N --out dist/
+    wmo build --pbf city.osm.pbf --bbox W,S,E,N --out dist/ [--layer-config layers.json]
+    wmo tiles --pbf city.osm.pbf --bbox W,S,E,N --out preview.pmtiles [--layer-config ...]
+    wmo check-config layers.json
     wmo stats dist/base.pmtiles [--json report.json] [--budget budget.json] [--compare old.pmtiles]
     wmo fixture test.osm.pbf
     wmo version
@@ -33,6 +35,14 @@ def _build(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
 
+    if args.layer_config and not args.no_tiles:
+        from .tiles import validate_layer_config
+
+        problems = validate_layer_config(args.layer_config)
+        if problems:
+            print("error: invalid layer config:\n  - " + "\n  - ".join(problems), file=sys.stderr)
+            return 2
+
     outputs: list[Path] = []
     print(f"[wmo] odbl.sqlite from {pbf.name}", flush=True)
     counts = build_odbl_sqlite(
@@ -41,12 +51,20 @@ def _build(args: argparse.Namespace) -> int:
     outputs.append(out / "odbl.sqlite")
     print(f"[wmo]   {counts['addresses']} addresses, {counts['neighborhoods']} neighborhoods", flush=True)
 
+    layer_config_source = None
     if not args.no_tiles:
-        from .tiles import build_tiles
+        from .tiles import build_tiles, default_layer_config
 
         print("[wmo] base.pmtiles (Planetiler)", flush=True)
-        outputs.append(build_tiles(pbf, out / "base.pmtiles", bbox,
-                                   water_polygons=args.water_polygons, max_heap=args.max_heap))
+        outputs.append(build_tiles(pbf, out / "base.pmtiles", bbox, water_polygons=args.water_polygons,
+                                   max_heap=args.max_heap, layer_config=args.layer_config))
+        # Ship the layer config next to the tiles: it is part of the method (ODbL 4.6) that
+        # makes them, and a custom one is not in the public repo.
+        config_text = (args.layer_config.read_text(encoding="utf-8") if args.layer_config
+                       else default_layer_config())
+        (out / "layers.json").write_text(config_text, encoding="utf-8")
+        outputs.append(out / "layers.json")
+        layer_config_source = "custom" if args.layer_config else "default"
 
     if not args.no_routing:
         from .routing import build_routing
@@ -55,8 +73,37 @@ def _build(args: argparse.Namespace) -> int:
         outputs.append(build_routing(pbf, out / "routing.tar"))
 
     info = write_build_info(out, pbf, bbox, outputs, osm_timestamp=timestamp,
-                            extract_date=args.extract_date, counts=counts)
+                            extract_date=args.extract_date, counts=counts,
+                            layer_config=layer_config_source)
     print(f"[wmo] wrote {info}", flush=True)
+    return 0
+
+
+def _tiles(args: argparse.Namespace) -> int:
+    import time
+
+    from .tiles import build_tiles, validate_layer_config
+
+    if args.layer_config:
+        problems = validate_layer_config(args.layer_config)
+        if problems:
+            print("error: invalid layer config:\n  - " + "\n  - ".join(problems), file=sys.stderr)
+            return 2
+    start = time.monotonic()
+    build_tiles(args.pbf, args.out, args.bbox, water_polygons=args.water_polygons, max_heap=args.max_heap,
+                layer_config=args.layer_config, minzoom=args.minzoom, maxzoom=args.maxzoom)
+    print(f"[wmo] wrote {args.out} ({args.out.stat().st_size:,} B) in {time.monotonic() - start:.1f}s")
+    return 0
+
+
+def _check_config(args: argparse.Namespace) -> int:
+    from .tiles import validate_layer_config
+
+    problems = validate_layer_config(args.path)
+    if problems:
+        print("invalid:\n  - " + "\n  - ".join(problems))
+        return 2
+    print("ok")
     return 0
 
 
@@ -89,9 +136,26 @@ def main(argv: list[str] | None = None) -> int:
     build.add_argument("--admin-levels", type=lambda s: [int(x) for x in s.split(",")], default=[9, 10],
                        help="admin_level values treated as neighborhoods (default 9,10)")
     build.add_argument("--max-heap", help="JVM max heap for Planetiler, e.g. 4g")
+    build.add_argument("--layer-config", type=Path,
+                       help="layer config JSON (default: config/layers.json, bundled in the tiles jar)")
     build.add_argument("--no-tiles", action="store_true", help="skip base.pmtiles")
     build.add_argument("--no-routing", action="store_true", help="skip routing.tar")
     build.set_defaults(func=_build)
+
+    tiles = sub.add_parser("tiles", help="build only base.pmtiles (for previews; no build-info)")
+    tiles.add_argument("--pbf", type=Path, required=True, help="OSM extract (.osm.pbf)")
+    tiles.add_argument("--bbox", type=BBox.parse, required=True, help="west,south,east,north")
+    tiles.add_argument("--out", type=Path, required=True, help="output .pmtiles file")
+    tiles.add_argument("--layer-config", type=Path, help="layer config JSON")
+    tiles.add_argument("--minzoom", type=int, help="override the lowest zoom")
+    tiles.add_argument("--maxzoom", type=int, help="override the highest zoom")
+    tiles.add_argument("--water-polygons", type=Path, help="OSM water polygons zip for coastlines")
+    tiles.add_argument("--max-heap", help="JVM max heap, e.g. 2g")
+    tiles.set_defaults(func=_tiles)
+
+    check = sub.add_parser("check-config", help="validate a layer config with the tiles jar")
+    check.add_argument("path", type=Path)
+    check.set_defaults(func=_check_config)
 
     fixture = sub.add_parser("fixture", help="write the synthetic test extract")
     fixture.add_argument("path", type=Path)

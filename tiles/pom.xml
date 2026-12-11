@@ -33,6 +33,15 @@
 
   <build>
     <finalName>wireless-maps-osm-tiles</finalName>
+    <resources>
+      <!-- The default layer config lives at the repo root (config/), next to its schema. -->
+      <resource>
+        <directory>${project.basedir}/../config</directory>
+        <includes>
+          <include>layers.json</include>
+        </includes>
+      </resource>
+    </resources>
     <plugins>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>

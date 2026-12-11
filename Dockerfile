@@ -4,6 +4,7 @@ WORKDIR /build
 COPY tiles/pom.xml .
 RUN mvn -B -q dependency:go-offline
 COPY tiles/src ./src
+COPY config /config
 RUN mvn -B -q package
 
 FROM eclipse-temurin:25-jre-noble

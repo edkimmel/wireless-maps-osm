@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/edkimmel/wireless-maps-osm/config/layers.schema.json",
+  "title": "wireless-maps-osm layer config",
+  "description": "Which OSM features go into which base.pmtiles layer, at which zooms, with which attributes. The tiles jar also checks rules this schema cannot express (zooms above maxzoom, a tag listed in two road classes); run it with --validate_only=true.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "maxzoom", "simplify", "layers"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1, "description": "Config format version." },
+    "maxzoom": {
+      "type": "integer", "minimum": 0, "maximum": 15,
+      "description": "Highest zoom in the tiles. The client overzooms it, so it keeps full detail and every attribute."
+    },
+    "simplify": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["polygon_tolerance", "line_tolerance"],
+      "properties": {
+        "polygon_tolerance": { "$ref": "#/$defs/pixels", "description": "Polygon simplification below maxzoom, in tile pixels (256 per tile)." },
+        "line_tolerance": { "$ref": "#/$defs/pixels", "description": "Line simplification below maxzoom, in tile pixels." }
+      }
+    },
+    "layers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["water", "waterway", "landcover", "landuse", "building", "transportation", "place"],
+      "properties": {
+        "water": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "minzoom", "ocean_minzoom", "min_pixel_size", "attributes"],
+          "description": "Lakes, rivers, reservoirs and ponds (class derived from natural=water + water=*, waterway=riverbank|dock|canal, landuse=reservoir|basin), plus ocean from the water polygons input.",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "minzoom": { "$ref": "#/$defs/zoom" },
+            "ocean_minzoom": { "$ref": "#/$defs/zoom" },
+            "min_pixel_size": { "$ref": "#/$defs/pixels", "description": "Drop polygons smaller than this, in tile pixels." },
+            "attributes": { "$ref": "#/$defs/attributes", "propertyNames": { "enum": ["name"] } }
+          }
+        },
+        "waterway": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "classes", "attributes"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "classes": {
+              "type": "object", "minProperties": 1,
+              "description": "waterway=* values to include, each with its min zoom.",
+              "additionalProperties": { "$ref": "#/$defs/zoom" }
+            },
+            "attributes": { "$ref": "#/$defs/attributes", "propertyNames": { "enum": ["name"] } }
+          }
+        },
+        "landcover": { "$ref": "#/$defs/areaLayer" },
+        "landuse": { "$ref": "#/$defs/areaLayer" },
+        "building": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "minzoom", "min_pixel_size", "min_pixel_size_below_maxzoom", "attributes"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "minzoom": { "$ref": "#/$defs/zoom" },
+            "min_pixel_size": { "$ref": "#/$defs/pixels", "description": "At maxzoom." },
+            "min_pixel_size_below_maxzoom": { "$ref": "#/$defs/pixels" },
+            "attributes": { "$ref": "#/$defs/attributes", "propertyNames": { "enum": ["height", "min_height", "levels"] } }
+          }
+        },
+        "transportation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "classes", "attributes", "max_shields", "max_transit_refs"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "classes": {
+              "type": "object", "minProperties": 1,
+              "description": "Road, rail and ferry classes. A way gets the class of the first matching tag, checking keys in the order they first appear here.",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["match", "minzoom", "sort"],
+                "properties": {
+                  "match": { "$ref": "#/$defs/tags" },
+                  "minzoom": { "$ref": "#/$defs/zoom" },
+                  "name_minzoom": { "$ref": "#/$defs/optionalZoom", "description": "First zoom with name and name_en (never before minzoom); null for never." },
+                  "sort": { "type": "integer", "minimum": 0, "maximum": 9, "description": "Draw order within a layer value: higher draws on top." },
+                  "shields": { "type": "boolean", "description": "Emit route_N_network/route_N_ref from road route relations (or the ref tag)." },
+                  "transit": { "type": "boolean", "description": "Emit transit_refs/transit_colours from transit route relations." }
+                }
+              }
+            },
+            "attributes": {
+              "$ref": "#/$defs/attributes",
+              "propertyNames": { "enum": ["subclass", "brunnel", "layer", "oneway", "transit_refs", "transit_colours"] }
+            },
+            "max_shields": { "type": "integer", "minimum": 0, "maximum": 5 },
+            "max_transit_refs": { "type": "integer", "minimum": 0, "maximum": 32 }
+          }
+        },
+        "place": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "classes", "attributes", "label_grid", "buffer_pixels"],
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "classes": {
+              "type": "object", "minProperties": 1,
+              "description": "place=* values to label (named features only). Areas are labelled at their innermost point.",
+              "additionalProperties": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["minzoom", "rank"],
+                "properties": {
+                  "minzoom": { "$ref": "#/$defs/zoom" },
+                  "rank": { "type": "integer", "minimum": 0, "maximum": 9, "description": "Label priority; population breaks ties within a rank." }
+                }
+              }
+            },
+            "attributes": { "$ref": "#/$defs/attributes", "propertyNames": { "enum": ["name_en", "population"] } },
+            "label_grid": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["maxzoom", "size", "limit"],
+              "description": "Up to maxzoom, keep only the top `limit` labels in each `size`-pixel grid cell.",
+              "properties": {
+                "maxzoom": { "$ref": "#/$defs/zoom" },
+                "size": { "type": "number", "exclusiveMinimum": 0 },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
+              }
+            },
+            "buffer_pixels": { "type": "integer", "minimum": 0, "maximum": 256 }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "zoom": { "type": "integer", "minimum": 0, "maximum": 15 },
+    "optionalZoom": { "type": ["integer", "null"], "minimum": 0, "maximum": 15 },
+    "pixels": { "type": "number", "minimum": 0 },
+    "tags": {
+      "type": "array", "minItems": 1,
+      "items": { "type": "string", "pattern": "^[^=\\s]+=[^=\\s]+$" },
+      "description": "OSM key=value tags."
+    },
+    "attributes": {
+      "type": "object",
+      "description": "First zoom at which each optional attribute is emitted; null to never emit it.",
+      "additionalProperties": { "$ref": "#/$defs/optionalZoom" }
+    },
+    "areaLayer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "minzoom", "min_pixel_size", "classes"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "minzoom": { "$ref": "#/$defs/zoom" },
+        "min_pixel_size": { "$ref": "#/$defs/pixels" },
+        "classes": {
+          "type": "object", "minProperties": 1,
+          "description": "Class name to the key=value tags that select it.",
+          "additionalProperties": { "$ref": "#/$defs/tags" }
+        }
+      }
+    }
+  }
+}

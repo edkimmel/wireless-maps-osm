@@ -54,6 +54,7 @@ def write_build_info(
     osm_timestamp: str | None,
     extract_date: str | None,
     counts: dict[str, int] | None = None,
+    layer_config: str | None = None,
 ) -> Path:
     if extract_date is None and osm_timestamp:
         extract_date = osm_timestamp[:10]
@@ -70,6 +71,9 @@ def write_build_info(
             "extract_date": extract_date,
         },
         "bbox": bbox.as_list(),
+        # "default" (config/layers.json at pipeline.tag) or "custom"; either way the exact
+        # config is shipped as layers.json, listed in outputs.
+        "layer_config": layer_config,
         "license": DATA_LICENSE,
         "attribution": ATTRIBUTION,
         "built_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat(),

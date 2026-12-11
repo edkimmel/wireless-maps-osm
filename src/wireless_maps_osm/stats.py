@@ -201,6 +201,35 @@ def format_table(report: dict) -> str:
     return "\n".join(lines)
 
 
+def tile_digests(path: Path) -> dict[tuple[int, int, int], bytes]:
+    """Content hash of every addressed tile, keyed by (z, x, y)."""
+    with path.open("rb") as f:
+        reader = Reader(MmapSource(f))
+        return {zxy: hashlib.blake2b(data, digest_size=16).digest() for zxy, data in all_tiles(reader.get_bytes)}
+
+
+def changed_tiles(before: Path, after: Path) -> dict[int, dict[str, int]]:
+    """Per zoom: tiles added, removed and changed (different bytes) between two builds."""
+    a, b = tile_digests(before), tile_digests(after)
+    result: dict[int, dict[str, int]] = {}
+    for zxy in a.keys() | b.keys():
+        kind = "added" if zxy not in a else "removed" if zxy not in b else "changed" if a[zxy] != b[zxy] else None
+        z = result.setdefault(zxy[0], {"added": 0, "removed": 0, "changed": 0, "same": 0})
+        z[kind or "same"] += 1
+    return dict(sorted(result.items()))
+
+
+def format_changes(changes: dict[int, dict[str, int]]) -> str:
+    total = {k: sum(z[k] for z in changes.values()) for k in ("added", "removed", "changed", "same")}
+    if not (total["added"] or total["removed"] or total["changed"]):
+        return f"Tiles: all {total['same']:,} identical."
+    parts = [f"z{zoom}: {c['changed']} changed" + (f", {c['added']} added" if c["added"] else "")
+             + (f", {c['removed']} removed" if c["removed"] else "")
+             for zoom, c in changes.items() if c["added"] or c["removed"] or c["changed"]]
+    return (f"Tiles: {total['changed']:,} changed, {total['added']:,} added, {total['removed']:,} removed, "
+            f"{total['same']:,} identical. " + "; ".join(parts))
+
+
 def _pct(old: int, new: int) -> str:
     if old == 0:
         return "   new" if new else "     -"
@@ -241,6 +270,8 @@ def run(path: Path, json_out: Path | None = None, budget_path: Path | None = Non
     if compare:
         print()
         print(format_comparison(tile_stats(compare), report))
+        print()
+        print(format_changes(changed_tiles(compare, path)))
     if json_out:
         json_out.write_text(json.dumps(report, indent=2) + "\n")
     if budget_path:

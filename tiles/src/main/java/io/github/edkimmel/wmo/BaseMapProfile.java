@@ -31,64 +31,78 @@ import java.util.regex.Pattern;
  * deliberately free of points of interest: POIs are drawn by the app's own dynamic layer, so
  * this profile emits place names, streets, transit lines, water, land cover and buildings.
  *
- * <p>Every attribute is set explicitly (an allowlist), and most are dropped below the zoom
- * where a style would use them, to keep low-zoom tiles small and let features merge.
+ * <p>The settings (classes, zooms, attribute gates, simplification, label grid) come from a
+ * {@link LayerConfig}: config/layers.json by default. Every attribute is set explicitly (an
+ * allowlist), and most are dropped below the zoom where a style would use them, to keep
+ * low-zoom tiles small and let features merge.
  */
 public class BaseMapProfile implements Profile {
 
   static final String WATER_POLYGONS = "water_polygons";
   static final String OSM = "osm";
-  static final int MAX_ZOOM = 14;
 
-  /** Simplification tolerance (tile pixels) used below the max zoom, per layer. */
-  static final double POLYGON_TOLERANCE = 0.5;
-  static final double LINE_TOLERANCE = 0.25;
-
-  /** Place labels: at zoom <= this, keep at most LABEL_GRID_LIMIT per LABEL_GRID_PX cell. */
-  static final int LABEL_GRID_MAX_ZOOM = 13;
-  static final double LABEL_GRID_PX = 128;
-  static final int LABEL_GRID_LIMIT = 3;
-
-  /** Most road shields emitted per way (route_1_* .. route_3_*). */
-  static final int MAX_SHIELDS = 3;
-  /** Most transit line refs joined into transit_refs. */
-  static final int MAX_TRANSIT_REFS = 8;
-
-  private static final Map<String, String> LANDCOVER = Map.ofEntries(
-    Map.entry("leisure=park", "park"),
-    Map.entry("leisure=garden", "park"),
-    Map.entry("leisure=playground", "park"),
-    Map.entry("leisure=pitch", "pitch"),
-    Map.entry("leisure=golf_course", "grass"),
-    Map.entry("landuse=grass", "grass"),
-    Map.entry("landuse=meadow", "grass"),
-    Map.entry("landuse=recreation_ground", "park"),
-    Map.entry("landuse=village_green", "park"),
-    Map.entry("landuse=forest", "wood"),
-    Map.entry("natural=wood", "wood"),
-    Map.entry("natural=scrub", "wood"),
-    Map.entry("landuse=cemetery", "cemetery"),
-    Map.entry("natural=beach", "sand"),
-    Map.entry("natural=sand", "sand"),
-    Map.entry("natural=wetland", "wetland")
-  );
-
-  private static final Set<String> LANDUSE = Set.of(
-    "residential", "commercial", "retail", "industrial", "railway", "construction", "education"
-  );
-
-  private static final Set<String> PLACES = Set.of(
-    "city", "town", "village", "hamlet", "suburb", "quarter", "neighbourhood", "island"
-  );
-
-  private static final Set<String> RAIL_CLASSES = Set.of("rail", "subway", "light_rail", "tram", "monorail");
   private static final Set<String> TRANSIT_ROUTES = Set.of("subway", "light_rail", "tram", "train", "monorail");
   private static final Pattern US_STATE_NETWORK = Pattern.compile("^US:[A-Z]{2}$");
   private static final Pattern HEX_COLOUR = Pattern.compile("^#?([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$");
+  private static final Pattern DIGITS = Pattern.compile("(\\d+)");
+
+  private final LayerConfig config;
+  private final int maxZoom;
+  private final TagMatcher<String> landcover;
+  private final TagMatcher<String> landuse;
+  private final TagMatcher<String> transportation;
 
   /** Route relation (road or transit) that ways can belong to. */
   public record RouteRelation(long id, String route, String network, String ref, String name, String colour)
     implements OsmRelationInfo {}
+
+  /**
+   * Maps key=value tags to a class. A feature gets the class of the first matching tag,
+   * checking keys in the order they first appear in the config.
+   */
+  static final class TagMatcher<T> {
+    private final Map<String, Map<String, T>> byKey = new LinkedHashMap<>();
+
+    void add(String keyValue, T value) {
+      String[] kv = keyValue.split("=", 2);
+      byKey.computeIfAbsent(kv[0], k -> new LinkedHashMap<>()).putIfAbsent(kv[1], value);
+    }
+
+    /** The match, and the key=value pair that matched it. */
+    record Match<T>(T value, String key, String tagValue) {}
+
+    Match<T> match(SourceFeature sf) {
+      for (var e : byKey.entrySet()) {
+        Object raw = sf.getTag(e.getKey());
+        if (raw != null) {
+          T value = e.getValue().get(raw.toString());
+          if (value != null) {
+            return new Match<>(value, e.getKey(), raw.toString());
+          }
+        }
+      }
+      return null;
+    }
+  }
+
+  public BaseMapProfile() {
+    this(LayerConfig.defaults());
+  }
+
+  public BaseMapProfile(LayerConfig config) {
+    this.config = config;
+    this.maxZoom = config.maxzoom();
+    this.landcover = areaMatcher(config.layers().landcover());
+    this.landuse = areaMatcher(config.layers().landuse());
+    this.transportation = new TagMatcher<>();
+    config.layers().transportation().classes().forEach((cls, c) -> c.match().forEach(tag -> transportation.add(tag, cls)));
+  }
+
+  private static TagMatcher<String> areaMatcher(LayerConfig.AreaLayer layer) {
+    TagMatcher<String> m = new TagMatcher<>();
+    layer.classes().forEach((cls, tags) -> tags.forEach(tag -> m.add(tag, cls)));
+    return m;
+  }
 
   @Override
   public List<OsmRelationInfo> preprocessOsmRelation(OsmElement.Relation relation) {
@@ -112,10 +126,13 @@ public class BaseMapProfile implements Profile {
 
   @Override
   public void processFeature(SourceFeature sf, FeatureCollector features) {
+    var layers = config.layers();
     if (WATER_POLYGONS.equals(sf.getSource())) {
-      if (sf.canBePolygon()) {
-        features.polygon("water").setAttr("class", "ocean").setMinPixelSize(2).setZoomRange(0, MAX_ZOOM)
-          .setPixelToleranceBelowZoom(MAX_ZOOM - 1, POLYGON_TOLERANCE);
+      if (sf.canBePolygon() && layers.water().enabled()) {
+        features.polygon("water").setAttr("class", "ocean")
+          .setMinPixelSize(layers.water().minPixelSize())
+          .setZoomRange(layers.water().oceanMinzoom(), maxZoom)
+          .setPixelToleranceBelowZoom(maxZoom - 1, config.simplify().polygonTolerance());
       }
       return;
     }
@@ -134,48 +151,52 @@ public class BaseMapProfile implements Profile {
   }
 
   private void processArea(SourceFeature sf, FeatureCollector features) {
+    var layers = config.layers();
+    double polygonTolerance = config.simplify().polygonTolerance();
     String water = waterClass(sf);
     if (water != null) {
-      features.polygon("water")
-        .setAttr("class", water)
-        .setAttr("name", fromZoom(12, sf.getString("name")))
-        .setMinZoom(6)
-        .setMinPixelSize(2)
-        .setPixelToleranceBelowZoom(MAX_ZOOM - 1, POLYGON_TOLERANCE);
+      if (layers.water().enabled()) {
+        var w = layers.water();
+        features.polygon("water")
+          .setAttr("class", water)
+          .setAttr("name", gate(w.attributes().get("name"), sf.getString("name")))
+          .setMinZoom(w.minzoom())
+          .setMinPixelSize(w.minPixelSize())
+          .setPixelToleranceBelowZoom(maxZoom - 1, polygonTolerance);
+      }
       return;
     }
-    for (var entry : LANDCOVER.entrySet()) {
-      String[] kv = entry.getKey().split("=", 2);
-      if (sf.hasTag(kv[0], kv[1])) {
-        features.polygon("landcover")
-          .setAttr("class", entry.getValue())
-          .setMinZoom(10)
-          .setMinPixelSize(2)
-          .setPixelToleranceBelowZoom(MAX_ZOOM - 1, POLYGON_TOLERANCE);
-        return;
-      }
+    var cover = layers.landcover().enabled() ? landcover.match(sf) : null;
+    if (cover != null) {
+      features.polygon("landcover")
+        .setAttr("class", cover.value())
+        .setMinZoom(layers.landcover().minzoom())
+        .setMinPixelSize(layers.landcover().minPixelSize())
+        .setPixelToleranceBelowZoom(maxZoom - 1, polygonTolerance);
+      return;
     }
-    String landuse = sf.getString("landuse");
-    if (landuse != null && LANDUSE.contains(landuse)) {
+    var use = layers.landuse().enabled() ? landuse.match(sf) : null;
+    if (use != null) {
       features.polygon("landuse")
-        .setAttr("class", landuse)
-        .setMinZoom(11)
-        .setMinPixelSize(2)
-        .setPixelToleranceBelowZoom(MAX_ZOOM - 1, POLYGON_TOLERANCE);
+        .setAttr("class", use.value())
+        .setMinZoom(layers.landuse().minzoom())
+        .setMinPixelSize(layers.landuse().minPixelSize())
+        .setPixelToleranceBelowZoom(maxZoom - 1, polygonTolerance);
     }
-    if (sf.hasTag("building") && !sf.hasTag("building", "no")) {
-      // Heights only matter for 3D extrusion at the max zoom (which the client overzooms).
+    if (layers.building().enabled() && sf.hasTag("building") && !sf.hasTag("building", "no")) {
+      var b = layers.building();
+      var attrs = b.attributes();
       features.polygon("building")
-        .setAttr("height", fromZoom(MAX_ZOOM, parseNumber(sf.getString("height"))))
-        .setAttr("min_height", fromZoom(MAX_ZOOM, parseNumber(sf.getString("min_height"))))
-        .setAttr("levels", fromZoom(MAX_ZOOM, parseNumber(sf.getString("building:levels"))))
-        .setMinZoom(13)
-        .setMinPixelSize(1)
-        .setMinPixelSizeBelowZoom(MAX_ZOOM - 1, 4)
-        .setPixelToleranceBelowZoom(MAX_ZOOM - 1, POLYGON_TOLERANCE);
+        .setAttr("height", gate(attrs.get("height"), parseNumber(sf.getString("height"))))
+        .setAttr("min_height", gate(attrs.get("min_height"), parseNumber(sf.getString("min_height"))))
+        .setAttr("levels", gate(attrs.get("levels"), parseNumber(sf.getString("building:levels"))))
+        .setMinZoom(b.minzoom())
+        .setMinPixelSize(b.minPixelSize())
+        .setMinPixelSizeBelowZoom(maxZoom - 1, b.minPixelSizeBelowMaxzoom())
+        .setPixelToleranceBelowZoom(maxZoom - 1, polygonTolerance);
     }
-    String place = sf.getString("place");
-    if (place != null && PLACES.contains(place) && sf.hasTag("name")) {
+    var place = placeClass(sf);
+    if (place != null) {
       // The innermost point (pole of inaccessibility) stays inside concave shapes, where a
       // centroid can fall outside the area it labels.
       placeLabel(features.innermostPoint("place"), sf, place);
@@ -183,74 +204,78 @@ public class BaseMapProfile implements Profile {
   }
 
   private void processLine(SourceFeature sf, FeatureCollector features) {
-    String highway = sf.getString("highway");
-    String railway = sf.getString("railway");
-    String cls = null;
-    int minZoom = MAX_ZOOM;
-    if (highway != null) {
-      cls = highwayClass(highway);
-      minZoom = highwayMinZoom(cls);
-    } else if (railway != null && RAIL_CLASSES.contains(railway)) {
-      cls = railway;
-      minZoom = "rail".equals(railway) ? 9 : 12;
-    } else if (sf.hasTag("route", "ferry")) {
-      cls = "ferry";
-      minZoom = 10;
-    }
-    if (cls != null) {
-      int labelZoom = Math.max(minZoom, nameMinZoom(cls));
+    var layers = config.layers();
+    var t = layers.transportation();
+    var match = t.enabled() ? transportation.match(sf) : null;
+    if (match != null) {
+      String cls = match.value();
+      var c = t.classes().get(cls);
+      var attrs = t.attributes();
+      Integer nameZoom = c.nameMinzoom() == null ? null : Math.max(c.minzoom(), c.nameMinzoom());
+      boolean rawSubclass = match.key().equals("highway") || match.key().equals("railway");
       var feature = features.line("transportation")
         .setAttr("class", cls)
-        .setAttr("subclass", fromZoom(13, highway != null ? highway : railway))
-        .setAttr("name", fromZoom(labelZoom, sf.getString("name")))
-        .setAttr("name_en", fromZoom(labelZoom, sf.getString("name:en")))
-        .setAttr("oneway", fromZoom(MAX_ZOOM, sf.hasTag("oneway", "yes", "1") ? 1 : null))
-        .setAttr("brunnel", fromZoom(12, brunnel(sf)))
-        .setAttr("layer", fromZoom(12, parseInteger(sf.getString("layer"))))
-        .setSortKey(roadSortKey(cls, sf.getString("layer")))
-        .setMinZoom(minZoom)
+        .setAttr("subclass", gate(attrs.get("subclass"), rawSubclass ? match.tagValue() : null))
+        .setAttr("name", gate(nameZoom, sf.getString("name")))
+        .setAttr("name_en", gate(nameZoom, sf.getString("name:en")))
+        .setAttr("oneway", gate(attrs.get("oneway"), sf.hasTag("oneway", "yes", "1") ? 1 : null))
+        .setAttr("brunnel", gate(attrs.get("brunnel"), brunnel(sf)))
+        .setAttr("layer", gate(attrs.get("layer"), parseInteger(sf.getString("layer"))))
+        .setSortKey(roadSortKey(c.sort(), sf.getString("layer")))
+        .setMinZoom(c.minzoom())
         .setMinPixelSize(0)
-        .setPixelToleranceBelowZoom(MAX_ZOOM - 1, LINE_TOLERANCE);
-      if (highway != null) {
-        addShields(feature, sf);
-      } else if (RAIL_CLASSES.contains(cls)) {
-        addTransitLines(feature, sf);
+        .setPixelToleranceBelowZoom(maxZoom - 1, config.simplify().lineTolerance());
+      if (c.hasShields()) {
+        addShields(feature, sf, t.maxShields());
+      }
+      if (c.hasTransit()) {
+        addTransitLines(feature, sf, t.maxTransitRefs(), attrs.get("transit_refs"), attrs.get("transit_colours"));
       }
       return;
     }
+    var ww = layers.waterway();
     String waterway = sf.getString("waterway");
-    if (waterway != null && Set.of("river", "canal", "stream", "drain", "ditch").contains(waterway)) {
+    if (ww.enabled() && waterway != null && ww.classes().containsKey(waterway)) {
       features.line("waterway")
         .setAttr("class", waterway)
-        .setAttr("name", fromZoom(13, sf.getString("name")))
-        .setMinZoom(Set.of("river", "canal").contains(waterway) ? 8 : 13)
-        .setPixelToleranceBelowZoom(MAX_ZOOM - 1, LINE_TOLERANCE);
+        .setAttr("name", gate(ww.attributes().get("name"), sf.getString("name")))
+        .setMinZoom(ww.classes().get(waterway))
+        .setPixelToleranceBelowZoom(maxZoom - 1, config.simplify().lineTolerance());
     }
   }
 
   private void processPoint(SourceFeature sf, FeatureCollector features) {
-    String place = sf.getString("place");
-    if (place != null && PLACES.contains(place) && sf.hasTag("name")) {
+    var place = placeClass(sf);
+    if (place != null) {
       placeLabel(features.point("place"), sf, place);
     }
   }
 
-  private static void placeLabel(FeatureCollector.Feature feature, SourceFeature sf, String place) {
+  private String placeClass(SourceFeature sf) {
+    var p = config.layers().place();
+    String place = sf.getString("place");
+    return p.enabled() && place != null && p.classes().containsKey(place) && sf.hasTag("name") ? place : null;
+  }
+
+  private void placeLabel(FeatureCollector.Feature feature, SourceFeature sf, String place) {
+    var p = config.layers().place();
+    var c = p.classes().get(place);
+    var grid = p.labelGrid();
     Double population = parseNumber(sf.getString("population"));
     feature
       .setAttr("class", place)
       .setAttr("name", sf.getString("name"))
-      .setAttr("name_en", sf.getString("name:en"))
-      .setAttr("population", population == null ? null : population.longValue())
+      .setAttr("name_en", gate(p.attributes().get("name_en"), sf.getString("name:en")))
+      .setAttr("population", gate(p.attributes().get("population"), population == null ? null : population.longValue()))
       // Higher rank sorts first, so it survives the label grid and draws first.
-      .setSortKeyDescending(placeRank(place, population))
-      .setPointLabelGridSizeAndLimit(LABEL_GRID_MAX_ZOOM, LABEL_GRID_PX, LABEL_GRID_LIMIT)
-      .setBufferPixels(64)
-      .setMinZoom(placeMinZoom(place));
+      .setSortKeyDescending(placeRank(c.rank(), population))
+      .setPointLabelGridSizeAndLimit(grid.maxzoom(), grid.size(), grid.limit())
+      .setBufferPixels(p.bufferPixels())
+      .setMinZoom(c.minzoom());
   }
 
   /** route_N_network / route_N_ref from road route relations, else from the way's own ref. */
-  static void addShields(FeatureCollector.Feature feature, SourceFeature sf) {
+  static void addShields(FeatureCollector.Feature feature, SourceFeature sf, int maxShields) {
     Map<String, RouteRelation> unique = new LinkedHashMap<>();
     for (OsmReader.RelationMember<RouteRelation> member : sf.relationInfo(RouteRelation.class)) {
       RouteRelation r = member.relation();
@@ -264,13 +289,13 @@ public class BaseMapProfile implements Profile {
         .sorted(Comparator.comparingInt((RouteRelation r) -> networkRank(r.network()))
           .thenComparingInt(r -> leadingNumber(r.ref()))
           .thenComparing(RouteRelation::ref))
-        .limit(MAX_SHIELDS)
+        .limit(maxShields)
         .forEach(r -> shields.add(new String[]{r.network(), r.ref().trim()}));
     } else {
       String ref = sf.getString("ref");
       if (ref != null) {
         for (String part : ref.split(";")) {
-          if (!part.isBlank() && shields.size() < MAX_SHIELDS) {
+          if (!part.isBlank() && shields.size() < maxShields) {
             shields.add(new String[]{null, part.trim()});
           }
         }
@@ -283,7 +308,8 @@ public class BaseMapProfile implements Profile {
   }
 
   /** transit_refs ("A;C;E") and transit_colours ("#0039A6;#FF6319") from transit route relations. */
-  static void addTransitLines(FeatureCollector.Feature feature, SourceFeature sf) {
+  static void addTransitLines(FeatureCollector.Feature feature, SourceFeature sf, int maxRefs,
+    Integer refsZoom, Integer coloursZoom) {
     TreeMap<String, String> refToColour = new TreeMap<>(Comparator
       .comparingInt(BaseMapProfile::leadingNumber).thenComparing(Comparator.naturalOrder()));
     for (OsmReader.RelationMember<RouteRelation> member : sf.relationInfo(RouteRelation.class)) {
@@ -299,7 +325,7 @@ public class BaseMapProfile implements Profile {
     if (refToColour.isEmpty()) {
       return;
     }
-    List<String> refs = refToColour.keySet().stream().limit(MAX_TRANSIT_REFS).toList();
+    List<String> refs = refToColour.keySet().stream().limit(maxRefs).toList();
     Set<String> colours = new LinkedHashSet<>();
     for (String ref : refs) {
       String colour = refToColour.get(ref);
@@ -307,26 +333,33 @@ public class BaseMapProfile implements Profile {
         colours.add(colour);
       }
     }
-    feature.setAttr("transit_refs", fromZoom(12, String.join(";", refs)));
-    feature.setAttr("transit_colours", fromZoom(12, colours.isEmpty() ? null : String.join(";", colours)));
+    feature.setAttr("transit_refs", gate(refsZoom, refs.isEmpty() ? null : String.join(";", refs)));
+    feature.setAttr("transit_colours", gate(coloursZoom, colours.isEmpty() ? null : String.join(";", colours)));
   }
 
   @Override
   public List<VectorTile.Feature> postProcessLayerFeatures(String layer, int zoom,
     List<VectorTile.Feature> items) throws GeometryException {
-    if (zoom >= MAX_ZOOM) {
+    if (zoom >= maxZoom) {
       return items;
     }
     return switch (layer) {
-      case "transportation", "waterway" -> FeatureMerge.mergeLineStrings(items, 0.5, LINE_TOLERANCE, 4);
+      case "transportation", "waterway" ->
+        FeatureMerge.mergeLineStrings(items, 0.5, config.simplify().lineTolerance(), 4);
       case "water", "landcover", "landuse" -> FeatureMerge.mergeOverlappingPolygons(items, 1);
       default -> items;
     };
   }
 
-  /** Wraps a value so it is only emitted at zoom >= minZoom. Null stays null (attribute omitted). */
-  static Object fromZoom(int minZoom, Object value) {
-    return value == null ? null : ZoomFunction.minZoom(minZoom, value);
+  /**
+   * Emits value only from zoom minZoom up. A null minZoom means never; null values are
+   * always omitted (an attribute is never set to an empty value).
+   */
+  static Object gate(Integer minZoom, Object value) {
+    if (value == null || minZoom == null) {
+      return null;
+    }
+    return minZoom <= 0 ? value : ZoomFunction.minZoom(minZoom, value);
   }
 
   static String waterClass(SourceFeature sf) {
@@ -350,87 +383,18 @@ public class BaseMapProfile implements Profile {
     return null;
   }
 
-  static String highwayClass(String highway) {
-    return switch (highway) {
-      case "motorway", "motorway_link" -> "motorway";
-      case "trunk", "trunk_link" -> "trunk";
-      case "primary", "primary_link" -> "primary";
-      case "secondary", "secondary_link" -> "secondary";
-      case "tertiary", "tertiary_link" -> "tertiary";
-      case "residential", "unclassified", "living_street", "road" -> "minor";
-      case "service" -> "service";
-      case "pedestrian", "footway", "path", "cycleway", "steps", "track", "bridleway" -> "path";
-      default -> null;
-    };
-  }
-
-  static int highwayMinZoom(String cls) {
-    if (cls == null) {
-      return MAX_ZOOM;
-    }
-    return switch (cls) {
-      case "motorway", "trunk" -> 5;
-      case "primary" -> 8;
-      case "secondary" -> 9;
-      case "tertiary" -> 11;
-      case "minor" -> 12;
-      case "service" -> 13;
-      default -> MAX_ZOOM;
-    };
-  }
-
-  /** First zoom at which a line's name is emitted. */
-  static int nameMinZoom(String cls) {
-    return switch (cls) {
-      case "motorway", "trunk", "primary" -> 10;
-      case "secondary", "tertiary", "rail", "subway", "light_rail", "tram", "monorail", "ferry" -> 12;
-      case "minor" -> 13;
-      default -> MAX_ZOOM;
-    };
-  }
-
-  /** Draw order within the transportation layer: minor roads first, then bigger roads, bridges on top. */
-  static int roadSortKey(String cls, String layer) {
-    int rank = switch (cls) {
-      case "path" -> 0;
-      case "service" -> 1;
-      case "minor" -> 2;
-      case "tertiary" -> 3;
-      case "secondary" -> 4;
-      case "primary" -> 5;
-      case "trunk" -> 6;
-      case "motorway" -> 7;
-      default -> 8; // rail, transit, ferry
-    };
+  /** Draw order within the transportation layer: by layer, then by class sort (paths 0 ... motorways 7). */
+  static int roadSortKey(int classSort, String layer) {
     Double l = parseNumber(layer);
-    int layerOffset = l == null ? 0 : (int) Math.max(-5, Math.min(5, l));
-    return layerOffset * 10 + rank;
+    int layerOffset = l == null || l.isNaN() ? 0 : (int) Math.max(-5, Math.min(5, l));
+    return layerOffset * 10 + classSort;
   }
 
-  static int placeMinZoom(String place) {
-    return switch (place) {
-      case "city" -> 4;
-      case "town" -> 7;
-      case "village", "island" -> 10;
-      case "suburb" -> 11;
-      case "quarter", "neighbourhood", "hamlet" -> 13;
-      default -> MAX_ZOOM;
-    };
-  }
-
-  /** Label priority: place class first, then population (log scale). Higher is more important. */
-  static int placeRank(String place, Double population) {
-    int classWeight = switch (place) {
-      case "city" -> 7;
-      case "town" -> 6;
-      case "suburb" -> 5;
-      case "village", "quarter" -> 4;
-      case "island", "neighbourhood" -> 3;
-      default -> 2;
-    };
+  /** Label priority: class rank first, then population (log scale). Higher is more important. */
+  static int placeRank(int classRank, Double population) {
     int populationScore = population == null || population < 1 ? 0
       : (int) Math.min(999, Math.round(Math.log10(population) * 100));
-    return classWeight * 1000 + populationScore;
+    return classRank * 1000 + populationScore;
   }
 
   /** Lower is more important: Interstate, US route, state route, other national/regional networks. */
@@ -463,7 +427,7 @@ public class BaseMapProfile implements Profile {
     if (ref == null) {
       return Integer.MAX_VALUE;
     }
-    var m = Pattern.compile("(\\d+)").matcher(ref);
+    var m = DIGITS.matcher(ref);
     if (m.find()) {
       try {
         return Integer.parseInt(m.group(1));
@@ -538,21 +502,55 @@ public class BaseMapProfile implements Profile {
 
   /**
    * Usage: java -jar wireless-maps-osm-tiles.jar --osm_path=city.osm.pbf --output=base.pmtiles
-   * [--bounds=w,s,e,n] [--water_polygons_path=water-polygons-split-3857.zip]
+   * [--bounds=w,s,e,n] [--layer_config=layers.json] [--water_polygons_path=water-polygons-split-3857.zip]
+   *
+   * <p>With --validate_only=true it only checks the layer config: it prints
+   * {"ok":true} or {"ok":false,"problems":[...]} and exits 0 or 2.
    */
   public static void main(String[] args) throws Exception {
     Arguments arguments = Arguments.fromArgsOrConfigFile(args);
+    String configPath = arguments.getString("layer_config", "layer config JSON (default: bundled config/layers.json)", "");
+    if (arguments.getBoolean("validate_only", "only validate the layer config", false)) {
+      System.exit(validate(configPath));
+    }
+    LayerConfig config = configPath.isBlank() ? LayerConfig.defaults() : LayerConfig.load(Path.of(configPath));
+    // The config's maxzoom is the default; an explicit --maxzoom (e.g. a quick preview) wins.
+    arguments = arguments.withDefault("maxzoom", config.maxzoom());
+
     Path osm = arguments.inputFile("osm_path", "OSM .osm.pbf extract", Path.of("data", "input.osm.pbf"));
     Path output = Path.of(arguments.getString("output", "output .pmtiles path", "base.pmtiles"));
     String water = arguments.getString("water_polygons_path",
       "optional OSM water polygons shapefile zip (EPSG:3857) for coastlines", "");
 
     Planetiler planetiler = Planetiler.create(arguments)
-      .setProfile(new BaseMapProfile())
+      .setProfile(new BaseMapProfile(config))
       .addOsmSource(OSM, osm);
     if (!water.isBlank()) {
       planetiler.addShapefileSource("EPSG:3857", WATER_POLYGONS, Path.of(water));
     }
     planetiler.overwriteOutput(output).run();
+  }
+
+  private static int validate(String configPath) {
+    List<String> problems;
+    try {
+      if (configPath.isBlank()) {
+        LayerConfig.defaults();
+      } else {
+        LayerConfig.load(Path.of(configPath));
+      }
+      problems = List.of();
+    } catch (LayerConfig.InvalidConfigException e) {
+      problems = e.problems();
+    } catch (RuntimeException e) {
+      problems = List.of(String.valueOf(e.getMessage()));
+    }
+    StringBuilder json = new StringBuilder("{\"ok\":").append(problems.isEmpty()).append(",\"problems\":[");
+    for (int i = 0; i < problems.size(); i++) {
+      json.append(i == 0 ? "" : ",").append('"')
+        .append(problems.get(i).replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")).append('"');
+    }
+    System.out.println(json.append("]}"));
+    return problems.isEmpty() ? 0 : 2;
   }
 }

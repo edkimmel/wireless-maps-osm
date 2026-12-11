@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import tempfile
+import zipfile
 from pathlib import Path
 
 from .bbox import BBox
@@ -38,6 +40,32 @@ def find_java() -> str:
     return java
 
 
+def _jvm(max_heap: str | None = None) -> list[str]:
+    # Planetiler uses native memory access; these flags silence Java 24+ warnings about it.
+    jvm = [find_java(), "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow"]
+    if max_heap:
+        jvm.append(f"-Xmx{max_heap}")
+    return jvm
+
+
+def default_layer_config() -> str:
+    """The layer config bundled in the tiles jar (config/layers.json when it was built)."""
+    with zipfile.ZipFile(find_jar()) as jar:
+        return jar.read("layers.json").decode("utf-8")
+
+
+def validate_layer_config(path: Path | None) -> list[str]:
+    """Problems the tiles jar finds in a layer config (empty when it is valid)."""
+    args = [*_jvm(), "-jar", str(find_jar()), "--validate_only=true"]
+    if path is not None:
+        args.append(f"--layer_config={Path(path).resolve()}")
+    result = subprocess.run(args, capture_output=True, text=True)
+    for line in reversed(result.stdout.splitlines()):
+        if line.startswith('{"ok":'):
+            return json.loads(line)["problems"]
+    raise RuntimeError(f"layer config check failed (exit {result.returncode}):\n{result.stdout}{result.stderr}")
+
+
 def build_tiles(
     pbf: Path,
     out: Path,
@@ -45,15 +73,15 @@ def build_tiles(
     *,
     water_polygons: Path | None = None,
     max_heap: str | None = None,
+    layer_config: Path | None = None,
+    minzoom: int | None = None,
+    maxzoom: int | None = None,
 ) -> Path:
+    """Runs Planetiler. minzoom/maxzoom override the layer config's range (for quick previews)."""
     out.unlink(missing_ok=True)
-    # Planetiler uses native memory access; these flags silence Java 24+ warnings about it.
-    jvm = [find_java(), "--enable-native-access=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow"]
-    if max_heap:
-        jvm.append(f"-Xmx{max_heap}")
     with tempfile.TemporaryDirectory(prefix="wmo-planetiler-") as tmp:
         args = [
-            *jvm,
+            *_jvm(max_heap),
             "-jar", str(find_jar()),
             f"--osm_path={pbf.resolve()}",
             f"--output={out.resolve()}",
@@ -61,6 +89,12 @@ def build_tiles(
             f"--tmpdir={tmp}",
             "--force",
         ]
+        if layer_config:
+            args.append(f"--layer_config={Path(layer_config).resolve()}")
+        if minzoom is not None:
+            args.append(f"--minzoom={minzoom}")
+        if maxzoom is not None:
+            args.append(f"--maxzoom={maxzoom}")
         if water_polygons:
             args.append(f"--water_polygons_path={water_polygons.resolve()}")
         subprocess.run(args, check=True)

@@ -310,7 +310,8 @@ def test_build_info_checksums_and_offer(dist: Path) -> None:
     assert info["pipeline"]["tag"] == f"v{info['pipeline']['version']}"
     assert info["osm"]["extract_date"] == "2026-01-01"
     assert info["license"] == "ODbL-1.0"
-    expected = {"odbl.sqlite", "routing.tar"} | ({"base.pmtiles"} if TILES else set())
+    assert info["layer_config"] == ("default" if TILES else None)
+    expected = {"odbl.sqlite", "routing.tar"} | ({"base.pmtiles", "layers.json"} if TILES else set())
     assert set(info["outputs"]) == expected
     for name, entry in info["outputs"].items():
         assert entry["sha256"] == sha256(dist / name)
@@ -336,6 +337,97 @@ def test_python_and_java_versions_match() -> None:
     java_version = re.search(r"<artifactId>wireless-maps-osm-tiles</artifactId>\s*<version>([^<]+)</version>", pom)
     assert java_version and java_version.group(1) == py_version
 
+
+
+# --- layer config ---------------------------------------------------------------------------
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_CONFIG = ROOT / "config" / "layers.json"
+
+
+def test_default_layer_config_matches_schema() -> None:
+    import jsonschema
+
+    schema = json.loads((ROOT / "config" / "layers.schema.json").read_text())
+    jsonschema.Draft202012Validator.check_schema(schema)
+    jsonschema.validate(json.loads(DEFAULT_CONFIG.read_text()), schema)
+    broken = json.loads(DEFAULT_CONFIG.read_text())
+    broken["layers"]["building"]["attributes"]["colour"] = 14
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(broken, schema)
+
+
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_jar_bundles_default_config() -> None:
+    from wireless_maps_osm.tiles import default_layer_config, validate_layer_config
+
+    assert default_layer_config() == DEFAULT_CONFIG.read_text()
+    assert validate_layer_config(None) == []
+    assert validate_layer_config(DEFAULT_CONFIG) == []
+
+
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_invalid_layer_config_is_reported(tmp_path: Path) -> None:
+    from wireless_maps_osm.tiles import validate_layer_config
+
+    path = tmp_path / "layers.json"
+    config = json.loads(DEFAULT_CONFIG.read_text())
+    config["layers"]["water"]["minzoom"] = 20
+    config["layers"]["transportation"]["classes"]["minor"]["match"].append("highway=primary")
+    config["layers"]["place"]["attributes"]["wikidata"] = 10
+    path.write_text(json.dumps(config))
+    problems = validate_layer_config(path)
+    assert any(p.startswith("/layers/water/minzoom must be 0-14") for p in problems), problems
+    assert any('"highway=primary" is already in class primary' in p for p in problems), problems
+    assert any('unknown attribute "wikidata"' in p for p in problems), problems
+
+    config = json.loads(DEFAULT_CONFIG.read_text())
+    config["layers"]["building"]["colour"] = "red"
+    path.write_text(json.dumps(config))
+    (problem,) = validate_layer_config(path)
+    assert 'unknown key "colour" at /layers/building' in problem
+    assert main(["check-config", str(path)]) == 2
+    assert main(["check-config", str(DEFAULT_CONFIG)]) == 0
+
+
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_custom_layer_config_changes_tiles(dist: Path, tmp_path: Path) -> None:
+    config = json.loads(DEFAULT_CONFIG.read_text())
+    config["layers"]["building"]["attributes"]["levels"] = None
+    config["layers"]["transportation"]["classes"]["minor"]["minzoom"] = 14
+    config["layers"]["place"]["label_grid"]["limit"] = 1
+    path = tmp_path / "layers.json"
+    path.write_text(json.dumps(config))
+    pbf = write_fixture(tmp_path / "fixture.osm.pbf")
+    out = tmp_path / "custom.pmtiles"
+    assert main(["tiles", "--pbf", str(pbf), "--bbox", str(BBOX), "--out", str(out),
+                 "--layer-config", str(path)]) == 0
+
+    assert _props(_tile_features(out, 14, "building")) and not _props(_tile_features(out, 14, "building"), levels=4)
+    assert not _props(_tile_features(out, 13, "transportation"), **{"class": "minor"})
+    assert _props(_tile_features(out, 14, "transportation"), **{"class": "minor"})
+    cluster = {name for name, _ in CLUSTER}
+    names = {p["name"] for p in _props(_tile_features(out, 13, "place"))}
+    assert names & cluster == {"Cluster 5"}
+
+    # The default build is unaffected, and --compare sees exactly which zooms changed.
+    from wireless_maps_osm.stats import changed_tiles
+
+    changes = changed_tiles(dist / "base.pmtiles", out)
+    assert changes[13]["changed"] > 0 and changes[14]["changed"] > 0
+    # Suburbs (and so the label grid) start at z11; nothing below that changes.
+    assert changes[11]["changed"] > 0
+    assert all(c["changed"] == 0 for z, c in changes.items() if z < 11)
+
+
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_preview_zoom_range(tmp_path: Path) -> None:
+    pbf = write_fixture(tmp_path / "fixture.osm.pbf")
+    out = tmp_path / "preview.pmtiles"
+    assert main(["tiles", "--pbf", str(pbf), "--bbox", str(BBOX), "--out", str(out),
+                 "--minzoom", "12", "--maxzoom", "13"]) == 0
+    header, _ = _pmtiles_metadata(out)
+    assert (header["min_zoom"], header["max_zoom"]) == (12, 13)
 
 
 # --- wmo stats ----------------------------------------------------------------------------
@@ -366,4 +458,6 @@ def test_stats_report_and_budget(dist: Path, tmp_path: Path) -> None:
     from wireless_maps_osm.stats import format_comparison
     same = format_comparison(report, report)
     assert "+0%" in same and "z14 uncompressed bytes per layer" in same
+    from wireless_maps_osm.stats import changed_tiles, format_changes
+    assert format_changes(changed_tiles(dist / "base.pmtiles", dist / "base.pmtiles")).startswith("Tiles: all ")
     assert main(["stats", str(dist / "base.pmtiles"), "--compare", str(dist / "base.pmtiles")]) == 0

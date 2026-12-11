@@ -5,7 +5,10 @@ Schema version 1. Coordinates are WGS84 `[lng, lat]`.
 ## base.pmtiles
 
 PMTiles v3, Mapbox Vector Tiles, zoom 0–14. Built by the Planetiler profile in
-[`tiles/`](tiles/src/main/java/io/github/edkimmel/wmo/BaseMapProfile.java).
+[`tiles/`](tiles/src/main/java/io/github/edkimmel/wmo/BaseMapProfile.java). The classes,
+zooms, attribute gates and simplification below are the defaults in
+[`config/layers.json`](config/layers.json); a build with another layer config can differ
+(its `layers.json` ships alongside the tiles).
 
 **There is deliberately no POI layer.** Shops, restaurants and other points of interest are
 left out so an app can draw its own POIs from its own data, without duplicates and without

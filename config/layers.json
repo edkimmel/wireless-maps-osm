@@ -1,0 +1,109 @@
+{
+  "$schema": "./layers.schema.json",
+  "version": 1,
+  "maxzoom": 14,
+  "simplify": {
+    "polygon_tolerance": 0.5,
+    "line_tolerance": 0.25
+  },
+  "layers": {
+    "water": {
+      "enabled": true,
+      "minzoom": 6,
+      "ocean_minzoom": 0,
+      "min_pixel_size": 2,
+      "attributes": { "name": 12 }
+    },
+    "waterway": {
+      "enabled": true,
+      "classes": {
+        "river": 8,
+        "canal": 8,
+        "stream": 13,
+        "drain": 13,
+        "ditch": 13
+      },
+      "attributes": { "name": 13 }
+    },
+    "landcover": {
+      "enabled": true,
+      "minzoom": 10,
+      "min_pixel_size": 2,
+      "classes": {
+        "park": ["leisure=park", "leisure=garden", "leisure=playground", "landuse=recreation_ground", "landuse=village_green"],
+        "pitch": ["leisure=pitch"],
+        "grass": ["leisure=golf_course", "landuse=grass", "landuse=meadow"],
+        "wood": ["landuse=forest", "natural=wood", "natural=scrub"],
+        "cemetery": ["landuse=cemetery"],
+        "sand": ["natural=beach", "natural=sand"],
+        "wetland": ["natural=wetland"]
+      }
+    },
+    "landuse": {
+      "enabled": true,
+      "minzoom": 11,
+      "min_pixel_size": 2,
+      "classes": {
+        "residential": ["landuse=residential"],
+        "commercial": ["landuse=commercial"],
+        "retail": ["landuse=retail"],
+        "industrial": ["landuse=industrial"],
+        "railway": ["landuse=railway"],
+        "construction": ["landuse=construction"],
+        "education": ["landuse=education"]
+      }
+    },
+    "building": {
+      "enabled": true,
+      "minzoom": 13,
+      "min_pixel_size": 1,
+      "min_pixel_size_below_maxzoom": 4,
+      "attributes": { "height": 14, "min_height": 14, "levels": 14 }
+    },
+    "transportation": {
+      "enabled": true,
+      "classes": {
+        "motorway": { "match": ["highway=motorway", "highway=motorway_link"], "minzoom": 5, "name_minzoom": 10, "sort": 7, "shields": true },
+        "trunk": { "match": ["highway=trunk", "highway=trunk_link"], "minzoom": 5, "name_minzoom": 10, "sort": 6, "shields": true },
+        "primary": { "match": ["highway=primary", "highway=primary_link"], "minzoom": 8, "name_minzoom": 10, "sort": 5, "shields": true },
+        "secondary": { "match": ["highway=secondary", "highway=secondary_link"], "minzoom": 9, "name_minzoom": 12, "sort": 4, "shields": true },
+        "tertiary": { "match": ["highway=tertiary", "highway=tertiary_link"], "minzoom": 11, "name_minzoom": 12, "sort": 3, "shields": true },
+        "minor": { "match": ["highway=residential", "highway=unclassified", "highway=living_street", "highway=road"], "minzoom": 12, "name_minzoom": 13, "sort": 2, "shields": true },
+        "service": { "match": ["highway=service"], "minzoom": 13, "name_minzoom": 14, "sort": 1, "shields": true },
+        "path": { "match": ["highway=pedestrian", "highway=footway", "highway=path", "highway=cycleway", "highway=steps", "highway=track", "highway=bridleway"], "minzoom": 14, "name_minzoom": 14, "sort": 0, "shields": true },
+        "rail": { "match": ["railway=rail"], "minzoom": 9, "name_minzoom": 12, "sort": 8, "transit": true },
+        "subway": { "match": ["railway=subway"], "minzoom": 12, "name_minzoom": 12, "sort": 8, "transit": true },
+        "light_rail": { "match": ["railway=light_rail"], "minzoom": 12, "name_minzoom": 12, "sort": 8, "transit": true },
+        "tram": { "match": ["railway=tram"], "minzoom": 12, "name_minzoom": 12, "sort": 8, "transit": true },
+        "monorail": { "match": ["railway=monorail"], "minzoom": 12, "name_minzoom": 12, "sort": 8, "transit": true },
+        "ferry": { "match": ["route=ferry"], "minzoom": 10, "name_minzoom": 12, "sort": 8 }
+      },
+      "attributes": {
+        "subclass": 13,
+        "brunnel": 12,
+        "layer": 12,
+        "oneway": 14,
+        "transit_refs": 12,
+        "transit_colours": 12
+      },
+      "max_shields": 3,
+      "max_transit_refs": 8
+    },
+    "place": {
+      "enabled": true,
+      "classes": {
+        "city": { "minzoom": 4, "rank": 7 },
+        "town": { "minzoom": 7, "rank": 6 },
+        "suburb": { "minzoom": 11, "rank": 5 },
+        "village": { "minzoom": 10, "rank": 4 },
+        "quarter": { "minzoom": 13, "rank": 4 },
+        "island": { "minzoom": 10, "rank": 3 },
+        "neighbourhood": { "minzoom": 13, "rank": 3 },
+        "hamlet": { "minzoom": 13, "rank": 2 }
+      },
+      "attributes": { "name_en": 0, "population": 0 },
+      "label_grid": { "maxzoom": 13, "size": 128, "limit": 3 },
+      "buffer_pixels": 64
+    }
+  }
+}
