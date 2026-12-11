@@ -107,8 +107,25 @@ def main(argv: list[str] | None = None) -> int:
     version = sub.add_parser("version", help="print the pipeline version")
     version.set_defaults(func=lambda _: print(__version__) or 0)
 
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_join_bbox(sys.argv[1:] if argv is None else argv))
     return args.func(args)
+
+
+def _join_bbox(argv: list[str]) -> list[str]:
+    """Rewrites `--bbox -77.1,38.8,...` as `--bbox=-77.1,38.8,...`.
+
+    argparse reads a value that starts with "-" as an option unless it is a plain number,
+    so a western or southern bbox would otherwise fail to parse.
+    """
+    out: list[str] = []
+    it = iter(argv)
+    for arg in it:
+        if arg == "--bbox":
+            value = next(it, None)
+            out.append("--bbox" if value is None else f"--bbox={value}")
+        else:
+            out.append(arg)
+    return out
 
 
 if __name__ == "__main__":

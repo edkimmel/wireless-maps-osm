@@ -305,6 +305,15 @@ def test_build_info_checksums_and_offer(dist: Path) -> None:
         assert entry["bytes"] == (dist / name).stat().st_size
 
 
+def test_cli_accepts_negative_bbox(tmp_path: Path) -> None:
+    # Western-hemisphere bboxes start with "-", which argparse would read as an option.
+    pbf = write_fixture(tmp_path / "fixture.osm.pbf")
+    out = tmp_path / "dist"
+    assert main(["build", "--pbf", str(pbf), "--bbox", "-77.12,38.79,-76.91,39.00", "--out", str(out),
+                 "--no-tiles", "--no-routing"]) == 0
+    assert json.loads((out / "build-info.json").read_text())["bbox"] == [-77.12, 38.79, -76.91, 39.0]
+
+
 def test_python_and_java_versions_match() -> None:
     import re
     import tomllib
