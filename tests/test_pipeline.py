@@ -460,4 +460,8 @@ def test_stats_report_and_budget(dist: Path, tmp_path: Path) -> None:
     assert "+0%" in same and "z14 uncompressed bytes per layer" in same
     from wireless_maps_osm.stats import changed_tiles, format_changes
     assert format_changes(changed_tiles(dist / "base.pmtiles", dist / "base.pmtiles")).startswith("Tiles: all ")
-    assert main(["stats", str(dist / "base.pmtiles"), "--compare", str(dist / "base.pmtiles")]) == 0
+    assert main(["stats", str(dist / "base.pmtiles"), "--compare", str(dist / "base.pmtiles"),
+                 "--json", str(tmp_path / "c.json")]) == 0
+    compared = json.loads((tmp_path / "c.json").read_text())
+    assert compared["compare"]["report"]["file_bytes"] == compared["file_bytes"]
+    assert compared["compare"]["changed_tiles"]["14"]["changed"] == 0

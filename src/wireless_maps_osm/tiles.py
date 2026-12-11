@@ -50,7 +50,10 @@ def _jvm(max_heap: str | None = None) -> list[str]:
 
 def default_layer_config() -> str:
     """The layer config bundled in the tiles jar (config/layers.json when it was built)."""
-    with zipfile.ZipFile(find_jar()) as jar:
+    jar_path = find_jar()
+    with zipfile.ZipFile(jar_path) as jar:
+        if "layers.json" not in jar.namelist():
+            raise RuntimeError(f"{jar_path} has no bundled layers.json (built before layer configs existed)")
         return jar.read("layers.json").decode("utf-8")
 
 

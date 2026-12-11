@@ -122,8 +122,9 @@ jobs:
           fi
           git worktree add -q baseline "$base"
           mvn -B -q -f baseline/tiles/pom.xml package
+          # Tiles only: the baseline jar may predate features of today's `wmo build`.
           WMO_TILES_JAR=baseline/tiles/target/wireless-maps-osm-tiles.jar \
-            wmo build --pbf extracts/dc.osm.pbf --bbox -77.12,38.79,-76.91,39.00 --out work/dc-baseline --no-routing
+            wmo tiles --pbf extracts/dc.osm.pbf --bbox -77.12,38.79,-76.91,39.00 --out work/dc-baseline/base.pmtiles
           echo "compare=--compare work/dc-baseline/base.pmtiles" >> "$GITHUB_OUTPUT"
           echo "sha=$base" >> "$GITHUB_OUTPUT"
       - name: Tile size report

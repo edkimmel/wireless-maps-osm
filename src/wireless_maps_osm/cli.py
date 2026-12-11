@@ -89,6 +89,7 @@ def _tiles(args: argparse.Namespace) -> int:
         if problems:
             print("error: invalid layer config:\n  - " + "\n  - ".join(problems), file=sys.stderr)
             return 2
+    args.out.parent.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
     build_tiles(args.pbf, args.out, args.bbox, water_polygons=args.water_polygons, max_heap=args.max_heap,
                 layer_config=args.layer_config, minzoom=args.minzoom, maxzoom=args.maxzoom)

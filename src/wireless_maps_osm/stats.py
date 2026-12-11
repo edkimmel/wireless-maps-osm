@@ -268,10 +268,15 @@ def run(path: Path, json_out: Path | None = None, budget_path: Path | None = Non
     report = tile_stats(path)
     print(format_table(report))
     if compare:
+        before = tile_stats(compare)
+        changes = changed_tiles(compare, path)
         print()
-        print(format_comparison(tile_stats(compare), report))
+        print(format_comparison(before, report))
         print()
-        print(format_changes(changed_tiles(compare, path)))
+        print(format_changes(changes))
+        # In the JSON, "compare" holds the baseline's report and the per-zoom tile changes.
+        report = {**report, "compare": {"report": before,
+                                        "changed_tiles": {str(z): c for z, c in changes.items()}}}
     if json_out:
         json_out.write_text(json.dumps(report, indent=2) + "\n")
     if budget_path:
