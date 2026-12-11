@@ -38,6 +38,7 @@ MAIN_AVENUE_ROUTES = [
     {"type": "route", "route": "road", "network": "US:US", "ref": "1"},
     {"type": "route", "route": "road", "network": "US:I", "ref": "95"},
     {"type": "route", "route": "bus", "network": "Testville Transit", "ref": "B7"},
+    {"type": "route", "name": "Route relation with no route tag"},  # real data has these
 ]
 # Way-level ref with no route relations: shields fall back to the split ref.
 FOURTH_STREET_REF = "A1;B2"

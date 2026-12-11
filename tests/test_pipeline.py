@@ -290,6 +290,18 @@ def test_building_heights_only_at_max_zoom(dist: Path) -> None:
     assert not any("levels" in p for p in z13)
 
 
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_profile_logs_no_errors(tmp_path: Path, capfd) -> None:
+    from wireless_maps_osm.tiles import build_tiles
+
+    build_tiles(write_fixture(tmp_path / "fixture.osm.pbf"), tmp_path / "base.pmtiles", BBOX)
+    out, err = capfd.readouterr()
+    log = out + err
+    assert "Finished in" in log
+    # Planetiler logs profile exceptions as "ERR [stage] ..." and carries on, so check the log.
+    assert "ERR [" not in log, log[log.index("ERR ["):][:2000]
+
+
 # --- build-info.json --------------------------------------------------------------------
 
 def test_build_info_checksums_and_offer(dist: Path) -> None:

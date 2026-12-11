@@ -96,7 +96,8 @@ public class BaseMapProfile implements Profile {
       return null;
     }
     String route = relation.getString("route");
-    if (!"road".equals(route) && !TRANSIT_ROUTES.contains(route)) {
+    // Set.of(...).contains(null) throws, and some route relations have no route tag.
+    if (route == null || (!"road".equals(route) && !TRANSIT_ROUTES.contains(route))) {
       return null;
     }
     return List.of(new RouteRelation(
