@@ -1,9 +1,15 @@
 """Writes a small synthetic .osm.pbf for tests and CI.
 
 The data is invented, not taken from OpenStreetMap, so it carries no ODbL obligations and
-can be generated anywhere without network access. It contains a street grid with names,
-address nodes, a building with an address, a park, a lake, a place node, and two
-neighborhoods: one closed way and one boundary relation.
+can be generated anywhere without network access. It contains:
+
+* a street grid with names, a footway, and a subway line under the grid;
+* road route relations on Main Avenue (shields) and transit route relations on the subway;
+* address nodes and a building with an address;
+* a park and a lake;
+* neighborhoods: a closed way, a boundary relation, and a U-shaped closed way whose
+  centroid falls outside it (label placement must use the innermost point instead);
+* a cluster of suburb nodes for the place label grid.
 """
 
 from __future__ import annotations
@@ -23,6 +29,36 @@ TIMESTAMP = "2026-01-01T00:00:00Z"
 
 STREETS = ["First Street", "Second Street", "Third Street", "Fourth Street"]  # west-east
 AVENUES = ["Alder Avenue", "Main Avenue", "Cedar Avenue", "Dogwood Avenue"]  # south-north
+
+# Road routes on Main Avenue, deliberately out of order; the profile ranks them by network
+# and keeps three. The bus route must be ignored.
+MAIN_AVENUE_ROUTES = [
+    {"type": "route", "route": "road", "network": "US:MD:Montgomery", "ref": "CR 5"},
+    {"type": "route", "route": "road", "network": "US:MD", "ref": "355"},
+    {"type": "route", "route": "road", "network": "US:US", "ref": "1"},
+    {"type": "route", "route": "road", "network": "US:I", "ref": "95"},
+    {"type": "route", "route": "bus", "network": "Testville Transit", "ref": "B7"},
+]
+# Way-level ref with no route relations: shields fall back to the split ref.
+FOURTH_STREET_REF = "A1;B2"
+# Subway lines through one tunnel way; A and C share a colour written two ways.
+SUBWAY_ROUTES = [
+    {"type": "route", "route": "subway", "ref": "C", "colour": "#0039a6", "name": "C Line"},
+    {"type": "route", "route": "subway", "ref": "10", "colour": "#F00", "name": "10 Line"},
+    {"type": "route", "route": "subway", "ref": "A", "colour": "#0039A6", "name": "A Line"},
+    {"type": "route", "route": "subway", "ref": "2", "name": "2 Line"},
+]
+
+# U-shaped neighbourhood east of the grid, opening north: thin arms, so its centroid lies
+# in the gap between them, outside the polygon.
+HORSESHOE = [
+    (10.0092, 50.0005), (10.0108, 50.0005), (10.0108, 50.0055), (10.0104, 50.0055),
+    (10.0104, 50.0009), (10.0096, 50.0009), (10.0096, 50.0055), (10.0092, 50.0055),
+]
+
+# Five suburbs close together (one label grid cell at z12-13), with rising population.
+CLUSTER = [(f"Cluster {n}", 1000 * n) for n in range(1, 6)]
+CLUSTER_ORIGIN = (10.0040, 50.0050)
 
 
 def _grid(i: int, j: int) -> tuple[float, float]:
@@ -59,6 +95,24 @@ def write_fixture(path: Path) -> Path:
         highway = "primary" if name == "Main Avenue" else "residential"
         way([grid[(i, j)] for j in range(4)], {"highway": highway, "name": name})
     way([grid[(0, 0)], grid[(1, 1)], grid[(2, 2)]], {"highway": "footway"})
+    main_avenue = 4 + AVENUES.index("Main Avenue") + 1  # ways 1-4 are streets, 5-8 avenues
+    fourth_street = STREETS.index("Fourth Street") + 1
+    for w in ways:
+        if w.id == fourth_street:
+            w.tags = {**w.tags, "ref": FOURTH_STREET_REF}
+    assert next(w for w in ways if w.id == main_avenue).tags["name"] == "Main Avenue"
+
+    # A subway in a tunnel along the middle of the grid's second row of blocks.
+    subway = way([node(*_grid(0, 1.5)), node(*_grid(3, 1.5))],
+                 {"railway": "subway", "tunnel": "yes", "layer": "-1"})
+
+    next_relation = iter(range(100, 1_000))
+    for tags in MAIN_AVENUE_ROUTES:
+        relations.append(Relation(id=next(next_relation), version=1, timestamp=TIMESTAMP,
+                                  members=[("w", main_avenue, "")], tags=tags))
+    for tags in SUBWAY_ROUTES:
+        relations.append(Relation(id=next(next_relation), version=1, timestamp=TIMESTAMP,
+                                  members=[("w", subway, "")], tags=tags))
 
     # Address nodes along First Street (j = 0), offset slightly north of the street.
     for n, i in enumerate((0.25, 0.75, 1.25, 1.75), start=1):
@@ -100,6 +154,13 @@ def write_fixture(path: Path) -> Path:
 
     node(*_grid(1, 2), {"place": "suburb", "name": "Testville Center"})
 
+    way(ring(HORSESHOE), {"place": "neighbourhood", "name": "Horseshoe"})
+
+    lng, lat = CLUSTER_ORIGIN
+    for n, (name, population) in enumerate(CLUSTER):
+        node(lng + 0.0001 * n, lat + 0.00005 * n,
+             {"place": "suburb", "name": name, "population": str(population)})
+
     header = osmium.io.Header()
     header.set("generator", "wireless-maps-osm fixture")
     header.set("osmosis_replication_timestamp", TIMESTAMP)
@@ -110,6 +171,6 @@ def write_fixture(path: Path) -> Path:
             writer.add_node(n)
         for w in ways:
             writer.add_way(w)
-        for r in relations:
+        for r in sorted(relations, key=lambda r: r.id):
             writer.add_relation(r)
     return path

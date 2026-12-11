@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import os
 import sqlite3
 import struct
@@ -19,7 +20,9 @@ import valhalla
 
 from wireless_maps_osm.buildinfo import sha256
 from wireless_maps_osm.cli import main
-from wireless_maps_osm.fixture import BBOX, ORIGIN_LAT, ORIGIN_LNG, STEP_LAT, STEP_LNG, write_fixture
+from wireless_maps_osm.fixture import (
+    BBOX, CLUSTER, HORSESHOE, ORIGIN_LAT, ORIGIN_LNG, STEP_LAT, STEP_LNG, write_fixture,
+)
 from wireless_maps_osm.tiles import find_jar, find_java
 
 
@@ -116,7 +119,7 @@ def test_reverse_geocode_neighborhoods(dist: Path) -> None:
     assert _neighborhood_at(db, *south) == "Southside"
     assert _neighborhood_at(db, *outside) is None
     kinds = dict(db.execute("SELECT name, kind FROM odbl_neighborhoods").fetchall())
-    assert kinds == {"Northside": "neighbourhood", "Southside": "admin"}
+    assert kinds == {"Northside": "neighbourhood", "Southside": "admin", "Horseshoe": "neighbourhood"}
 
 
 def test_meta_records_license_and_source(dist: Path) -> None:
@@ -177,6 +180,114 @@ def test_tiles_schema_has_no_poi_layer(dist: Path) -> None:
     assert layers <= {"water", "waterway", "landcover", "landuse", "building", "transportation", "place"}
     assert "poi" not in layers
     assert "OpenStreetMap contributors" in metadata["attribution"]
+
+
+def _tile_features(path: Path, zoom: int, layer: str) -> list[dict]:
+    """Every feature of one layer at one zoom, with geometry converted to lng/lat."""
+    import mapbox_vector_tile
+    from pmtiles.reader import MmapSource, Reader, all_tiles
+
+    features = []
+    with path.open("rb") as f:
+        reader = Reader(MmapSource(f))
+        for (z, x, y), data in all_tiles(reader.get_bytes):
+            if z != zoom:
+                continue
+            raw = gzip.decompress(data) if data[:2] == b"\x1f\x8b" else data
+            decoded = mapbox_vector_tile.decode(raw, default_options={"y_coord_down": True})
+            if layer not in decoded:
+                continue
+            extent = decoded[layer]["extent"]
+            n = 2 ** z
+
+            def to_lnglat(pt, x=x, y=y, extent=extent, n=n):
+                lng = (x + pt[0] / extent) / n * 360 - 180
+                merc = math.pi * (1 - 2 * (y + pt[1] / extent) / n)
+                return lng, math.degrees(math.atan(math.sinh(merc)))
+
+            for feature in decoded[layer]["features"]:
+                geometry = feature["geometry"]
+                if geometry["type"] == "Point":
+                    feature = {**feature, "lnglat": to_lnglat(geometry["coordinates"])}
+                features.append(feature)
+    return features
+
+
+def _props(features: list[dict], **match) -> list[dict]:
+    return [f["properties"] for f in features
+            if all(f["properties"].get(k) == v for k, v in match.items())]
+
+
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_area_label_uses_innermost_point(dist: Path) -> None:
+    labels = [f for f in _tile_features(dist / "base.pmtiles", 14, "place")
+              if f["properties"].get("name") == "Horseshoe"]
+    assert labels, "no Horseshoe label at z14"
+    ring = [list(p) for p in HORSESHOE + [HORSESHOE[0]]]
+    for label in labels:
+        assert _point_in_multipolygon(*label["lnglat"], [[ring]])
+
+
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_place_label_grid_keeps_most_important(dist: Path) -> None:
+    cluster = {name for name, _ in CLUSTER}
+    by_population = [name for name, _ in sorted(CLUSTER, key=lambda c: -c[1])]
+    for zoom in (12, 13):
+        names = {p["name"] for p in _props(_tile_features(dist / "base.pmtiles", zoom, "place"))}
+        # The cluster fills one grid cell; only the three most populous suburbs survive.
+        assert names & cluster == set(by_population[:3]), zoom
+    names = {p["name"] for p in _props(_tile_features(dist / "base.pmtiles", 14, "place"))}
+    assert cluster <= names
+
+
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_transportation_attributes_are_zoom_gated(dist: Path) -> None:
+    pm = dist / "base.pmtiles"
+    z12 = _tile_features(pm, 12, "transportation")
+    z13 = _tile_features(pm, 13, "transportation")
+    z14 = _tile_features(pm, 14, "transportation")
+    # Primary roads are named from z10, minor roads from z13.
+    assert _props(z12, name="Main Avenue")
+    assert _props(z12, **{"class": "minor"}) and not any("name" in p for p in _props(z12, **{"class": "minor"}))
+    assert _props(z13, name="First Street")
+    # subclass from z13, brunnel and layer from z12.
+    assert not any("subclass" in p for p in _props(z12))
+    assert all("subclass" in p for p in _props(z13))
+    subway12 = _props(z12, **{"class": "subway"})
+    assert subway12 and all(p.get("brunnel") == "tunnel" and p.get("layer") == -1 for p in subway12)
+    # The footway (path) appears only at z14.
+    assert not _props(z13, **{"class": "path"}) and _props(z14, **{"class": "path"})
+
+
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_road_shields_from_route_relations(dist: Path) -> None:
+    main = _props(_tile_features(dist / "base.pmtiles", 14, "transportation"), name="Main Avenue")
+    assert main
+    for p in main:
+        shields = [(p.get(f"route_{i}_network"), p.get(f"route_{i}_ref")) for i in (1, 2, 3, 4)]
+        assert shields == [("US:I", "95"), ("US:US", "1"), ("US:MD", "355"), (None, None)]
+    fourth = _props(_tile_features(dist / "base.pmtiles", 14, "transportation"), name="Fourth Street")
+    assert fourth
+    for p in fourth:
+        assert [(p.get(f"route_{i}_network"), p.get(f"route_{i}_ref")) for i in (1, 2, 3)] == \
+            [(None, "A1"), (None, "B2"), (None, None)]
+
+
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_transit_lines_from_route_relations(dist: Path) -> None:
+    subway = _props(_tile_features(dist / "base.pmtiles", 14, "transportation"), **{"class": "subway"})
+    assert subway
+    for p in subway:
+        assert p["transit_refs"] == "2;10;A;C"
+        assert p["transit_colours"] == "#FF0000;#0039A6"
+
+
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_building_heights_only_at_max_zoom(dist: Path) -> None:
+    pm = dist / "base.pmtiles"
+    assert _props(_tile_features(pm, 14, "building"), levels=4)
+    z13 = _props(_tile_features(pm, 13, "building"))
+    assert not any("levels" in p for p in z13)
 
 
 # --- build-info.json --------------------------------------------------------------------

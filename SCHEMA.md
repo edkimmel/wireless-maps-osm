@@ -11,15 +11,65 @@ PMTiles v3, Mapbox Vector Tiles, zoom 0–14. Built by the Planetiler profile in
 left out so an app can draw its own POIs from its own data, without duplicates and without
 mixing them with OSM data.
 
+Every attribute is on an allowlist. Most are emitted only from the zoom where a style
+would use them (the "from zN" notes): dropping attributes at lower zooms keeps those tiles
+small and lets neighbouring features merge. Missing values are omitted, never empty.
+
 | Layer | Geometry | Attributes | Min zoom |
 | --- | --- | --- | --- |
-| `water` | polygon | `class` (`ocean`, `lake`, `river`, `reservoir`, `basin`, `pond`), `name` | 6 (ocean from 0) |
-| `waterway` | line | `class` (`river`, `canal`, `stream`, `drain`, `ditch`), `name` | 8 (rivers, canals), 13 |
+| `water` | polygon | `class` (`ocean`, `lake`, `river`, `reservoir`, `basin`, `pond`); `name` from z12 | 6 (ocean from 0) |
+| `waterway` | line | `class` (`river`, `canal`, `stream`, `drain`, `ditch`); `name` from z13 | 8 (rivers, canals), 13 |
 | `landcover` | polygon | `class` (`park`, `pitch`, `grass`, `wood`, `cemetery`, `sand`, `wetland`) | 10 |
 | `landuse` | polygon | `class` (`residential`, `commercial`, `retail`, `industrial`, `railway`, `construction`, `education`) | 11 |
-| `building` | polygon | `height`, `min_height`, `levels` (numbers, when tagged) | 13 |
-| `transportation` | line | `class` (`motorway`, `trunk`, `primary`, `secondary`, `tertiary`, `minor`, `service`, `path`, `rail`, `subway`, `light_rail`, `tram`, `monorail`, `ferry`), `subclass` (raw `highway`/`railway` value), `name`, `name_en`, `ref`, `oneway` (1), `brunnel` (`bridge`, `tunnel`), `layer` | 5 (motorway, trunk) to 14 (paths) |
+| `building` | polygon | z14 only: `height`, `min_height`, `levels` (numbers, when tagged) | 13 |
+| `transportation` | line | see below | 5 (motorway, trunk) to 14 (paths) |
 | `place` | point | `class` (`city`, `town`, `village`, `hamlet`, `suburb`, `quarter`, `neighbourhood`, `island`), `name`, `name_en`, `population` | 4 (city) to 13 (neighbourhood) |
+
+### transportation
+
+| Attribute | Values | From zoom |
+| --- | --- | --- |
+| `class` | `motorway`, `trunk`, `primary`, `secondary`, `tertiary`, `minor`, `service`, `path`, `rail`, `subway`, `light_rail`, `tram`, `monorail`, `ferry` | always |
+| `name`, `name_en` | street or line name | 10 (motorway, trunk, primary), 12 (secondary, tertiary, rail, transit, ferry), 13 (minor), 14 (service, path) |
+| `subclass` | raw `highway` or `railway` value | 13 |
+| `brunnel` | `bridge`, `tunnel` | 12 |
+| `layer` | integer | 12 |
+| `oneway` | `1` | 14 |
+| `route_1_network` … `route_3_network`, `route_1_ref` … `route_3_ref` | road shields, see below | always |
+| `transit_refs`, `transit_colours` | rail and transit lines, see below | 12 |
+
+**Road shields.** A road's shields come from the `type=route` + `route=road` relations it
+belongs to, ranked Interstate (`US:I`), then US routes (`US:US`), then state routes
+(`US:XX`), then other networks, then by route number. The top three become
+`route_N_network` (the relation's `network`, e.g. `US:I`) and `route_N_ref` (its `ref`,
+e.g. `95`), so a style can pick a shield image from the network and draw the ref on it. A
+road in no route relation falls back to its own `ref` tag, split on `;`, with no network.
+Bus routes are ignored.
+
+**Transit lines.** Rail and transit ways list the `subway`, `light_rail`, `tram`, `train`
+and `monorail` route relations they carry: `transit_refs` is the sorted, `;`-separated
+refs (numbers first, e.g. `2;10;A;C`, at most 8), and `transit_colours` the distinct
+relation `colour` values as `#RRGGBB`, in the same order (named colours are dropped).
+
+**Draw order.** Features carry a sort key: within `transportation`, by `layer`, then by
+road importance (paths first, motorways last), so a style that draws in feature order gets
+bridges and big roads on top.
+
+### place labels
+
+Area places (e.g. a neighbourhood mapped as a polygon) are labelled at the polygon's
+*innermost point* (pole of inaccessibility), which always lies inside it, rather than at
+its centroid, which can fall outside a concave shape. Below z14 the labels are thinned with
+a grid: in each 128 px cell, only the 3 most important labels are kept, ranked by class
+(city > town > suburb > village, quarter > island, neighbourhood > hamlet) and then
+population. At z14 every place is kept and the client's collision detection decides.
+
+### Simplification
+
+Below z14, polygons are simplified at 0.5 px and lines at 0.25 px (z14 keeps full detail,
+because the client overzooms it). Buildings smaller than 4 px are dropped below z14
+(1 px at z14), other polygons smaller than 2 px at every zoom. Below z14, lines with
+identical attributes are merged and overlapping polygons of the same class are unioned.
 
 Ocean polygons come only from the optional `--water-polygons` input
 (`water-polygons-split-3857.zip` from osmdata.openstreetmap.de, which is itself derived
