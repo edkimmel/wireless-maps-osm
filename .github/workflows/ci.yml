@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       size_baseline:
-        description: "Commit or ref to compare tile sizes against (default: the previous commit)"
+        description: "Commit or ref to compare tile sizes against (default: the parent of the last commit that changed tiles/)"
         required: false
 
 permissions:
@@ -68,8 +68,8 @@ jobs:
           PY
 
   size-report:
-    # Tile sizes for a dense real city, per zoom and layer, compared with a baseline commit
-    # when the tiles profile changed. Report only (no budget yet).
+    # Tile sizes for a dense real city, per zoom and layer, compared with the profile before
+    # its most recent change. Report only (no budget yet).
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -110,8 +110,10 @@ jobs:
       - name: Build baseline tiles (when tiles/ changed)
         id: baseline
         env:
-          BASELINE: ${{ inputs.size_baseline || github.event.before || 'HEAD~1' }}
+          BASELINE: ${{ inputs.size_baseline }}
         run: |
+          # Default: the profile as it was just before the most recent commit that changed tiles/.
+          BASELINE=${BASELINE:-$(git log -1 --format=%H -- tiles/)^}
           if ! base=$(git rev-parse --verify -q "$BASELINE^{commit}"); then
             echo "No baseline commit ($BASELINE); skipping comparison."; exit 0
           fi
