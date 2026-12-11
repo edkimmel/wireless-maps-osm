@@ -5,6 +5,11 @@ on:
     branches: ["**"]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      size_baseline:
+        description: "Commit or ref to compare tile sizes against (default: the previous commit)"
+        required: false
 
 permissions:
   contents: read
@@ -42,7 +47,8 @@ jobs:
           restore-keys: osm-monaco-
       - name: Fetch Monaco extract
         run: |
-          sudo apt-get install -y -qq osmium-tool >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool >/dev/null \
+            || echo "::warning::osmium-tool not installed; no Overpass fallback"
           scripts/fetch-extract.sh extracts/monaco.osm.pbf 7.40,43.71,7.44,43.76 \
             https://download.geofabrik.de/europe/monaco-latest.osm.pbf \
             https://download.openstreetmap.fr/extracts/europe/monaco-latest.osm.pbf
@@ -62,10 +68,13 @@ jobs:
           PY
 
   size-report:
-    # Tile sizes for a dense real city, per zoom and layer. Report only (no budget yet).
+    # Tile sizes for a dense real city, per zoom and layer, compared with a baseline commit
+    # when the tiles profile changed. Report only (no budget yet).
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -88,7 +97,8 @@ jobs:
           restore-keys: osm-dc-
       - name: Fetch DC extract
         run: |
-          sudo apt-get install -y -qq osmium-tool >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool >/dev/null \
+            || echo "::warning::osmium-tool not installed; no Overpass fallback"
           scripts/fetch-extract.sh extracts/dc.osm.pbf -77.12,38.79,-76.91,39.00 \
             https://download.geofabrik.de/north-america/us/district-of-columbia-latest.osm.pbf \
             https://download.openstreetmap.fr/extracts/north-america/us/district_of_columbia-latest.osm.pbf \
@@ -97,9 +107,30 @@ jobs:
         run: |
           mkdir -p work
           wmo build --pbf extracts/dc.osm.pbf --bbox -77.12,38.79,-76.91,39.00 --out work/dc --no-routing
+      - name: Build baseline tiles (when tiles/ changed)
+        id: baseline
+        env:
+          BASELINE: ${{ inputs.size_baseline || github.event.before || 'HEAD~1' }}
+        run: |
+          if ! base=$(git rev-parse --verify -q "$BASELINE^{commit}"); then
+            echo "No baseline commit ($BASELINE); skipping comparison."; exit 0
+          fi
+          if git diff --quiet "$base" HEAD -- tiles/; then
+            echo "tiles/ unchanged since $base; skipping comparison."; exit 0
+          fi
+          git worktree add -q baseline "$base"
+          mvn -B -q -f baseline/tiles/pom.xml package
+          WMO_TILES_JAR=baseline/tiles/target/wireless-maps-osm-tiles.jar \
+            wmo build --pbf extracts/dc.osm.pbf --bbox -77.12,38.79,-76.91,39.00 --out work/dc-baseline --no-routing
+          echo "compare=--compare work/dc-baseline/base.pmtiles" >> "$GITHUB_OUTPUT"
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
       - name: Tile size report
         run: |
-          wmo stats work/dc/base.pmtiles --json work/dc/size-report.json | tee work/dc/size-report.txt
+          wmo stats work/dc/base.pmtiles --json work/dc/size-report.json ${{ steps.baseline.outputs.compare }} \
+            | tee work/dc/size-report.txt
+          if [ -n "${{ steps.baseline.outputs.sha }}" ]; then
+            echo "Compared with ${{ steps.baseline.outputs.sha }}" | tee -a work/dc/size-report.txt
+          fi
           { echo '### Washington, DC tile sizes'; echo '```'; cat work/dc/size-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

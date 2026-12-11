@@ -201,9 +201,46 @@ def format_table(report: dict) -> str:
     return "\n".join(lines)
 
 
-def run(path: Path, json_out: Path | None = None, budget_path: Path | None = None) -> int:
+def _pct(old: int, new: int) -> str:
+    if old == 0:
+        return "   new" if new else "     -"
+    return f"{(new - old) / old:+6.0%}"
+
+
+def format_comparison(before: dict, after: dict) -> str:
+    """Per-zoom before -> after for p50, p95, max and stored bytes, plus layer shifts at the top zoom."""
+    old = {z["zoom"]: z for z in before["zooms"]}
+    new = {z["zoom"]: z for z in after["zooms"]}
+    lines = [
+        f"{before['file']} ({before['file_bytes']:,} B) -> {after['file']} ({after['file_bytes']:,} B): "
+        f"{_pct(before['file_bytes'], after['file_bytes']).strip()}",
+        "",
+        "Compressed kB per tile, before -> after (change).",
+        f"{'z':>2} {'p50':>22} {'p95':>22} {'max':>22} {'stored MB':>22}",
+    ]
+    empty = {"p50": 0, "p95": 0, "max": 0, "stored_bytes": 0}
+    for zoom in sorted(old.keys() | new.keys()):
+        a, b = old.get(zoom, empty), new.get(zoom, empty)
+        cells = [f"{_kb(a[k]):>6} -> {_kb(b[k]):>6} {_pct(a[k], b[k])}" for k in ("p50", "p95", "max")]
+        cells.append(f"{a['stored_bytes'] / 1e6:>6.2f} -> {b['stored_bytes'] / 1e6:>6.2f} "
+                     f"{_pct(a['stored_bytes'], b['stored_bytes'])}")
+        lines.append(f"{zoom:>2} " + " ".join(f"{c:>22}" for c in cells))
+    for zoom in sorted(old.keys() & new.keys())[-1:]:
+        la, lb = old[zoom]["layers"], new[zoom]["layers"]
+        lines += ["", f"z{zoom} uncompressed bytes per layer, summed over tiles:"]
+        for name in sorted(la.keys() | lb.keys(), key=lambda n: -lb.get(n, la.get(n, {})).get("raw_bytes", 0)):
+            ra, rb = la.get(name, {}).get("raw_bytes", 0), lb.get(name, {}).get("raw_bytes", 0)
+            lines.append(f"  {name:<15} {ra / 1e3:>10,.1f} kB -> {rb / 1e3:>10,.1f} kB {_pct(ra, rb)}")
+    return "\n".join(lines)
+
+
+def run(path: Path, json_out: Path | None = None, budget_path: Path | None = None,
+        compare: Path | None = None) -> int:
     report = tile_stats(path)
     print(format_table(report))
+    if compare:
+        print()
+        print(format_comparison(tile_stats(compare), report))
     if json_out:
         json_out.write_text(json.dumps(report, indent=2) + "\n")
     if budget_path:

@@ -341,3 +341,8 @@ def test_stats_report_and_budget(dist: Path, tmp_path: Path) -> None:
     assert main(["stats", str(dist / "base.pmtiles"), "--json", str(tmp_path / "r.json"),
                  "--budget", str(budget)]) == 0
     assert json.loads((tmp_path / "r.json").read_text())["addressed_tiles"] == report["addressed_tiles"]
+
+    from wireless_maps_osm.stats import format_comparison
+    same = format_comparison(report, report)
+    assert "+0%" in same and "z14 uncompressed bytes per layer" in same
+    assert main(["stats", str(dist / "base.pmtiles"), "--compare", str(dist / "base.pmtiles")]) == 0

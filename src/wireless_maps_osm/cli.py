@@ -1,7 +1,7 @@
 """wmo: build the OSM (ODbL) layers of a city package.
 
     wmo build --pbf city.osm.pbf --bbox W,S,E,N --out dist/
-    wmo stats dist/base.pmtiles [--json report.json] [--budget budget.json]
+    wmo stats dist/base.pmtiles [--json report.json] [--budget budget.json] [--compare old.pmtiles]
     wmo fixture test.osm.pbf
     wmo version
 """
@@ -71,7 +71,7 @@ def _fixture(args: argparse.Namespace) -> int:
 def _stats(args: argparse.Namespace) -> int:
     from .stats import run
 
-    return run(args.pmtiles, json_out=args.json, budget_path=args.budget)
+    return run(args.pmtiles, json_out=args.json, budget_path=args.budget, compare=args.compare)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -101,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     stats.add_argument("pmtiles", type=Path)
     stats.add_argument("--json", type=Path, help="also write the full report as JSON")
     stats.add_argument("--budget", type=Path, help="budget JSON; exit 1 if any limit is exceeded")
+    stats.add_argument("--compare", type=Path, help="an earlier build of the same area: print before -> after")
     stats.set_defaults(func=_stats)
 
     version = sub.add_parser("version", help="print the pipeline version")

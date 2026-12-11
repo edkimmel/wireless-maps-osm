@@ -58,6 +58,7 @@ Environment: `WMO_TILES_JAR` (jar path), `WMO_JAVA` or `JAVA_HOME` (Java 25+).
 wmo stats dist/base.pmtiles                         # per-zoom table: mean, p50/p90/p95/p99, max, top layers
 wmo stats dist/base.pmtiles --json report.json      # full report, including per-layer bytes and feature counts
 wmo stats dist/base.pmtiles --budget budget.json    # exit 1 if any limit is exceeded
+wmo stats dist/base.pmtiles --compare old.pmtiles   # before -> after per zoom, and per layer at z14
 ```
 
 Sizes are compressed (gzip) bytes per tile, the amount a client reads from disk. Layer
