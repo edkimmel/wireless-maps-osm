@@ -1,6 +1,7 @@
 """wmo: build the OSM (ODbL) layers of a city package.
 
     wmo build --pbf city.osm.pbf --bbox W,S,E,N --out dist/
+    wmo stats dist/base.pmtiles [--json report.json] [--budget budget.json]
     wmo fixture test.osm.pbf
     wmo version
 """
@@ -67,6 +68,12 @@ def _fixture(args: argparse.Namespace) -> int:
     return 0
 
 
+def _stats(args: argparse.Namespace) -> int:
+    from .stats import run
+
+    return run(args.pmtiles, json_out=args.json, budget_path=args.budget)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="wmo", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -89,6 +96,12 @@ def main(argv: list[str] | None = None) -> int:
     fixture = sub.add_parser("fixture", help="write the synthetic test extract")
     fixture.add_argument("path", type=Path)
     fixture.set_defaults(func=_fixture)
+
+    stats = sub.add_parser("stats", help="per-zoom tile size statistics, with an optional budget check")
+    stats.add_argument("pmtiles", type=Path)
+    stats.add_argument("--json", type=Path, help="also write the full report as JSON")
+    stats.add_argument("--budget", type=Path, help="budget JSON; exit 1 if any limit is exceeded")
+    stats.set_defaults(func=_stats)
 
     version = sub.add_parser("version", help="print the pipeline version")
     version.set_defaults(func=lambda _: print(__version__) or 0)

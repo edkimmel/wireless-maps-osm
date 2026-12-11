@@ -47,6 +47,40 @@ jobs:
           print(db.execute("SELECT name, kind, admin_level FROM odbl_neighborhoods ORDER BY name").fetchall())
           PY
 
+  size-report:
+    # Tile sizes for a dense real city, per zoom and layer. Report only (no budget yet).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: tiles/pom.xml
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: mvn -B -q -f tiles/pom.xml package
+      - run: pip install -e .
+      - name: Build Washington, DC tiles
+        run: |
+          mkdir -p work
+          curl -fsSL --retry 3 --retry-all-errors -o work/dc.osm.pbf \
+            https://download.geofabrik.de/north-america/us/district-of-columbia-latest.osm.pbf
+          wmo build --pbf work/dc.osm.pbf --bbox -77.12,38.79,-76.91,39.00 --out work/dc --no-routing
+      - name: Tile size report
+        run: |
+          wmo stats work/dc/base.pmtiles --json work/dc/size-report.json | tee work/dc/size-report.txt
+          { echo '### Washington, DC tile sizes'; echo '```'; cat work/dc/size-report.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: size-report-dc
+          path: |
+            work/dc/size-report.json
+            work/dc/size-report.txt
+            work/dc/build-info.json
+
   image:
     needs: test
     runs-on: ubuntu-24.04

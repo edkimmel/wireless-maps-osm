@@ -204,3 +204,29 @@ def test_python_and_java_versions_match() -> None:
     java_version = re.search(r"<artifactId>wireless-maps-osm-tiles</artifactId>\s*<version>([^<]+)</version>", pom)
     assert java_version and java_version.group(1) == py_version
 
+
+
+# --- wmo stats ----------------------------------------------------------------------------
+
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_stats_report_and_budget(dist: Path, tmp_path: Path) -> None:
+    from wireless_maps_osm.stats import check_budget, tile_stats
+
+    report = tile_stats(dist / "base.pmtiles")
+    assert sum(z["tiles"] for z in report["zooms"]) == report["addressed_tiles"]
+    assert [z["zoom"] for z in report["zooms"]] == sorted(z["zoom"] for z in report["zooms"])
+    z14 = report["zooms"][-1]
+    assert z14["zoom"] == 14
+    assert z14["p50"] <= z14["p95"] <= z14["max"] and z14["max_raw"] >= z14["max"]
+    assert {"transportation", "building"} <= set(z14["layers"])
+    assert abs(sum(v["share"] for v in z14["layers"].values()) - 1) < 0.01
+    assert check_budget(report, {"default": {"max": 10_000_000}}) == []
+    assert check_budget(report, {"14": {"max": 1}}) and check_budget(report, {"total_bytes": 1})
+
+    budget = tmp_path / "budget.json"
+    budget.write_text('{"default": {"max": 1}}')
+    assert main(["stats", str(dist / "base.pmtiles"), "--budget", str(budget)]) == 1
+    budget.write_text('{"default": {"max": 10000000}}')
+    assert main(["stats", str(dist / "base.pmtiles"), "--json", str(tmp_path / "r.json"),
+                 "--budget", str(budget)]) == 0
+    assert json.loads((tmp_path / "r.json").read_text())["addressed_tiles"] == report["addressed_tiles"]
