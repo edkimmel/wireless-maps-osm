@@ -42,9 +42,11 @@ jobs:
       - name: Cache Monaco extract
         uses: actions/cache@v4
         with:
-          path: extracts/monaco.osm.pbf
-          key: osm-monaco-${{ steps.week.outputs.week }}
-          restore-keys: osm-monaco-
+          path: |
+            extracts/monaco.osm.pbf
+            extracts/monaco.osm.pbf.source
+          key: osm-monaco-v2-${{ steps.week.outputs.week }}
+          restore-keys: osm-monaco-v2-
       - name: Fetch Monaco extract
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool >/dev/null \
@@ -92,17 +94,22 @@ jobs:
       - name: Cache DC extract
         uses: actions/cache@v4
         with:
-          path: extracts/dc.osm.pbf
-          key: osm-dc-${{ steps.week.outputs.week }}
-          restore-keys: osm-dc-
+          path: |
+            extracts/dc.osm.pbf
+            extracts/dc.osm.pbf.source
+          key: osm-dc-v2-${{ steps.week.outputs.week }}
+          restore-keys: osm-dc-v2-
       - name: Fetch DC extract
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool >/dev/null \
             || echo "::warning::osmium-tool not installed; no Overpass fallback"
+          # BBBike's WashingtonDC extract covers the whole bbox (including Arlington and the
+          # Maryland edges); the district-only extracts leave its corners empty, so they are
+          # fallbacks, and the report says which source was used.
           scripts/fetch-extract.sh extracts/dc.osm.pbf -77.12,38.79,-76.91,39.00 \
+            https://download.bbbike.org/osm/bbbike/WashingtonDC/WashingtonDC.osm.pbf \
             https://download.geofabrik.de/north-america/us/district-of-columbia-latest.osm.pbf \
-            https://download.openstreetmap.fr/extracts/north-america/us/district_of_columbia-latest.osm.pbf \
-            https://download.bbbike.org/osm/bbbike/WashingtonDC/WashingtonDC.osm.pbf
+            https://download.openstreetmap.fr/extracts/north-america/us/district_of_columbia-latest.osm.pbf
       - name: Build Washington, DC tiles
         run: |
           mkdir -p work
@@ -131,6 +138,8 @@ jobs:
         run: |
           wmo stats work/dc/base.pmtiles --json work/dc/size-report.json ${{ steps.baseline.outputs.compare }} \
             | tee work/dc/size-report.txt
+          echo "Extract: $(cat extracts/dc.osm.pbf.source 2>/dev/null || echo unknown), $(stat -c %s extracts/dc.osm.pbf) bytes, sha256 $(sha256sum extracts/dc.osm.pbf | cut -c1-16)" \
+            | tee -a work/dc/size-report.txt
           if [ -n "${{ steps.baseline.outputs.sha }}" ]; then
             echo "Compared with ${{ steps.baseline.outputs.sha }}" | tee -a work/dc/size-report.txt
           fi

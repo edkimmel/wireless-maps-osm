@@ -3,11 +3,16 @@
 #
 #   scripts/fetch-extract.sh OUT.osm.pbf W,S,E,N URL [URL...]
 #
-# 1. Each URL in turn (Geofabrik first, then mirrors). A download counts only if it is
-#    a real PBF (it starts with an OSMHeader blob), not an HTML error page.
+# 1. Each URL in the order given. A download counts only if it is a real PBF (it starts
+#    with an OSMHeader blob), not an HTML error page.
 # 2. If every URL fails: the Overpass API for the bbox, converted to PBF with osmium-tool.
 #    Overpass data has no replication timestamp, so build-info records none.
-# 3. If that fails too and OUT already exists (a stale cache), keep it with a warning.
+# 3. If that fails too and OUT already exists (a refresh was forced), keep it with a warning.
+#
+# An OUT that already exists is used as is (CI restores it from a weekly cache), so every run
+# in a week measures the same data: mirrors differ in coverage, so switching between them
+# would change tile sizes. Set FETCH_EXTRACT_REFRESH=1 to download anyway. The source URL is
+# recorded in OUT.source.
 set -uo pipefail
 
 out=$1 bbox=$2
@@ -20,10 +25,16 @@ is_pbf() {
   [ -s "$1" ] && head -c 64 "$1" | grep -aq OSMHeader
 }
 
+if [ "${FETCH_EXTRACT_REFRESH:-0}" != 1 ] && is_pbf "$out"; then
+  echo "fetch-extract: using cached $out ($(stat -c %s "$out") bytes, from $(cat "$out.source" 2>/dev/null || echo 'unknown source'))" >&2
+  exit 0
+fi
+
 for url in "$@"; do
   echo "fetch-extract: trying $url" >&2
   if curl -fsSL --retry 2 --retry-all-errors --connect-timeout 20 -o "$tmp" "$url" && is_pbf "$tmp"; then
     mv "$tmp" "$out"
+    echo "$url" > "$out.source"
     echo "fetch-extract: got $(stat -c %s "$out") bytes from $url" >&2
     exit 0
   fi
@@ -40,6 +51,7 @@ if command -v osmium >/dev/null; then
         && osmium sort --overwrite -o "$tmp" "$tmp.osm" && is_pbf "$tmp"; then
       rm -f "$tmp.osm"
       mv "$tmp" "$out"
+      echo "overpass:$api bbox=$bbox" > "$out.source"
       echo "fetch-extract: got $(stat -c %s "$out") bytes from Overpass" >&2
       exit 0
     fi
