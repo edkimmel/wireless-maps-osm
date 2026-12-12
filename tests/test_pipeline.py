@@ -430,6 +430,49 @@ def test_preview_zoom_range(tmp_path: Path) -> None:
     assert (header["min_zoom"], header["max_zoom"]) == (12, 13)
 
 
+@pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")
+def test_worker_builds_many_in_one_jvm(dist: Path, tmp_path: Path) -> None:
+    import subprocess
+
+    from wireless_maps_osm.tiles import _jvm
+
+    pbf = write_fixture(tmp_path / "fixture.osm.pbf")
+    bad = tmp_path / "bad.json"
+    config = json.loads(DEFAULT_CONFIG.read_text())
+    config["layers"]["water"]["minzoom"] = 20
+    bad.write_text(json.dumps(config))
+    proc = subprocess.Popen([*_jvm(), "-jar", str(find_jar()), "--worker=true"], text=True,
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+    def reply() -> dict:
+        for line in proc.stdout:
+            if line.startswith("@@wmo-worker "):
+                return json.loads(line[len("@@wmo-worker "):])
+        raise AssertionError("worker exited")
+
+    def request(id: str, **args: str) -> dict:
+        proc.stdin.write(json.dumps({"id": id, "args": {"bounds": str(BBOX), "force": "true",
+                                                          "tmpdir": str(tmp_path / id), **args}}) + "\n")
+        proc.stdin.flush()
+        return reply()
+
+    try:
+        assert reply() == {"ready": True}
+        first = request("a", osm_path=str(pbf), output=str(tmp_path / "a.pmtiles"))
+        assert first["ok"] and first["id"] == "a", first
+        invalid = request("b", osm_path=str(pbf), output=str(tmp_path / "b.pmtiles"), layer_config=str(bad))
+        assert not invalid["ok"] and any("/layers/water/minzoom" in p for p in invalid["problems"]), invalid
+        missing = request("c", output=str(tmp_path / "c.pmtiles"))
+        assert not missing["ok"] and "osm_path" in missing["error"], missing
+        # A failed request doesn't stop the worker, and its builds match the command line's.
+        again = request("d", osm_path=str(pbf), output=str(tmp_path / "d.pmtiles"))
+        assert again["ok"], again
+        assert (tmp_path / "d.pmtiles").read_bytes() == (dist / "base.pmtiles").read_bytes()
+    finally:
+        proc.stdin.close()
+        assert proc.wait(timeout=60) == 0
+
+
 # --- wmo stats ----------------------------------------------------------------------------
 
 @pytest.mark.skipif(not TILES and not REQUIRE_TILES, reason="tiles jar or Java 25 not available")

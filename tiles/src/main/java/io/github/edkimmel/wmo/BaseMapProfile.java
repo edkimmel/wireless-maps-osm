@@ -513,6 +513,16 @@ public class BaseMapProfile implements Profile {
     if (arguments.getBoolean("validate_only", "only validate the layer config", false)) {
       System.exit(validate(configPath));
     }
+    if (arguments.getBoolean("worker", "run builds from JSON requests on stdin in one JVM (see Worker)", false)) {
+      Worker.run();
+      return;
+    }
+    build(arguments);
+  }
+
+  /** One build: the same for the command line and for each request to the {@link Worker}. */
+  static void build(Arguments arguments) throws Exception {
+    String configPath = arguments.getString("layer_config", "layer config JSON (default: bundled config/layers.json)", "");
     LayerConfig config = configPath.isBlank() ? LayerConfig.defaults() : LayerConfig.load(Path.of(configPath));
     // The config's maxzoom is the default; an explicit --maxzoom (e.g. a quick preview) wins.
     arguments = arguments.withDefault("maxzoom", config.maxzoom());

@@ -72,6 +72,23 @@ wmo tiles --pbf city.osm.pbf --bbox W,S,E,N --out preview.pmtiles \
 wmo stats preview.pmtiles --compare dist/base.pmtiles         # what the change did
 ```
 
+For interactive tools that build many small areas, such as a map editor, the jar also runs
+as a warm worker. Start it once and send one JSON request per line on stdin. `args` are the
+jar's own command-line arguments without the leading `--`. Each request gets one reply line on
+stdout, prefixed with `@@wmo-worker `, among Planetiler's log lines:
+
+```sh
+java -jar tiles/target/wireless-maps-osm-tiles.jar --worker=true
+# <- @@wmo-worker {"ready":true}
+# -> {"id":"b1","args":{"osm_path":"/abs/block.osm.pbf","output":"/abs/block.pmtiles","bounds":"W,S,E,N","layer_config":"/abs/layers.json","tmpdir":"/abs/tmp","force":"true"}}
+# <- @@wmo-worker {"id":"b1","ok":true,"ms":340}
+```
+
+A failed request gets `"ok":false` with an `error` (and `problems` for an invalid layer
+config) and the worker carries on. After a fatal JVM error the worker reports it and exits
+with status 3. On a small area a warm build takes about a third of the time of a fresh
+`java -jar` run, and the output is byte-identical.
+
 `wmo build` always writes the config it used to `dist/layers.json` and sets
 `build-info.json`'s `layer_config` to `default` or `custom`. That file is part of the
 method that makes the tiles: ship a custom one with your share-alike offer, or upstream it.
