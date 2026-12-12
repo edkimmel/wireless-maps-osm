@@ -462,6 +462,9 @@ def test_worker_builds_many_in_one_jvm(dist: Path, tmp_path: Path) -> None:
         assert first["ok"] and first["id"] == "a", first
         invalid = request("b", osm_path=str(pbf), output=str(tmp_path / "b.pmtiles"), layer_config=str(bad))
         assert not invalid["ok"] and any("/layers/water/minzoom" in p for p in invalid["problems"]), invalid
+        checked = request("v", validate_only="true", layer_config=str(bad))
+        assert checked["ok"] and any("/layers/water/minzoom" in p for p in checked["problems"]), checked
+        assert request("w", validate_only="true", layer_config=str(DEFAULT_CONFIG))["problems"] == []
         missing = request("c", output=str(tmp_path / "c.pmtiles"))
         assert not missing["ok"] and "osm_path" in missing["error"], missing
         # A failed request doesn't stop the worker, and its builds match the command line's.

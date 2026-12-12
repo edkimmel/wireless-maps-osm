@@ -85,7 +85,8 @@ java -jar tiles/target/wireless-maps-osm-tiles.jar --worker=true
 ```
 
 A failed request gets `"ok":false` with an `error` (and `problems` for an invalid layer
-config) and the worker carries on. After a fatal JVM error the worker reports it and exits
+config) and the worker carries on. A request with `"validate_only":"true"` only checks its
+`layer_config` and replies `"ok":true` with the `problems` found (an empty list when valid). After a fatal JVM error the worker reports it and exits
 with status 3. On a small area a warm build takes about a third of the time of a fresh
 `java -jar` run, and the output is byte-identical.
 

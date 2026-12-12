@@ -542,6 +542,18 @@ public class BaseMapProfile implements Profile {
   }
 
   private static int validate(String configPath) {
+    List<String> problems = problems(configPath);
+    StringBuilder json = new StringBuilder("{\"ok\":").append(problems.isEmpty()).append(",\"problems\":[");
+    for (int i = 0; i < problems.size(); i++) {
+      json.append(i == 0 ? "" : ",").append('"')
+        .append(problems.get(i).replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")).append('"');
+    }
+    System.out.println(json.append("]}"));
+    return problems.isEmpty() ? 0 : 2;
+  }
+
+  /** Problems in a layer config (empty when valid); a blank path means the bundled default. */
+  static List<String> problems(String configPath) {
     List<String> problems;
     try {
       if (configPath.isBlank()) {
@@ -555,12 +567,6 @@ public class BaseMapProfile implements Profile {
     } catch (RuntimeException e) {
       problems = List.of(String.valueOf(e.getMessage()));
     }
-    StringBuilder json = new StringBuilder("{\"ok\":").append(problems.isEmpty()).append(",\"problems\":[");
-    for (int i = 0; i < problems.size(); i++) {
-      json.append(i == 0 ? "" : ",").append('"')
-        .append(problems.get(i).replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")).append('"');
-    }
-    System.out.println(json.append("]}"));
-    return problems.isEmpty() ? 0 : 2;
+    return problems;
   }
 }

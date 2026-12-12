@@ -9,6 +9,7 @@ import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -27,6 +28,9 @@ import java.util.Map;
  *
  * <p>or {@code "ok": false} with an {@code "error"}. A failed build doesn't stop the worker. It
  * exits when stdin closes.
+ *
+ * <p>With {@code "validate_only": "true"} it only checks {@code layer_config} and replies
+ * {@code "ok": true} with the {@code "problems"} it found (none when the config is valid).
  */
 final class Worker {
   static final String PREFIX = "@@wmo-worker ";
@@ -50,6 +54,15 @@ final class Worker {
         reply.set("id", request.path("id"));
         Map<String, String> args = new LinkedHashMap<>();
         request.path("args").properties().forEach(e -> args.put(e.getKey(), e.getValue().asText()));
+        if ("true".equals(args.get("validate_only"))) {
+          List<String> problems = BaseMapProfile.problems(args.getOrDefault("layer_config", ""));
+          reply.put("ok", true);
+          reply.set("problems", json.valueToTree(problems));
+          reply.put("ms", (System.nanoTime() - start) / 1_000_000);
+          out.println(PREFIX + json.writeValueAsString(reply));
+          out.flush();
+          continue;
+        }
         if (!args.containsKey("osm_path") || !args.containsKey("output")) {
           throw new IllegalArgumentException("args.osm_path and args.output are required");
         }
